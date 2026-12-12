@@ -5,7 +5,7 @@ import { validateGeneratedAssessment } from './validator';
 import { buildMockVariationPayload } from './mockVariation';
 import { buildZip } from './zipBuilder';
 import { callLlmJson, DEFAULT_MODELS, extractJsonObject } from './llmProviders';
-import { ASSESSMENT_JSON_SCHEMA } from './promptBuilder';
+import { ASSESSMENT_JSON_SCHEMA, buildMarkBlueprint, buildVariationPrompt } from './promptBuilder';
 
 describe('Healthy 365 AI & Synthetic Data Engine', () => {
   it('validates the mock Healthy 365 variation at 100 marks with all self-checks passing', () => {
@@ -170,5 +170,24 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
     expect(extractJsonObject(g.rawText)).toEqual({ p: 'gemini' });
     expect(extractJsonObject(o.rawText)).toEqual({ p: 'openai' });
     expect(extractJsonObject(a.rawText)).toEqual({ p: 'anthropic' });
+  });
+
+  it('builds exact 100-mark per-question blueprints for every supported question count (5–20)', () => {
+    for (let n = 5; n <= 20; n++) {
+      const slots = buildMarkBlueprint(n);
+      expect(slots).toHaveLength(n);
+      expect(slots.reduce((sum, s) => sum + s.marks, 0)).toBe(100);
+      expect(slots.every((s) => Number.isInteger(s.marks) && s.marks > 0)).toBe(true);
+    }
+    const prompt = buildVariationPrompt({
+      cycleName: '2026-Q3',
+      variationTheme: 'Test',
+      modules: ['steps_nsc'],
+      difficulty: 'intern',
+      questionCount: 13,
+      seed: 42,
+    });
+    expect(prompt).toContain('A1=7m, A2=8m, A3=7m (subtotal: 22 marks)');
+    expect(prompt).toContain('C1=9m, C2=9m, C3=8m, C4=8m (subtotal: 34 marks)');
   });
 });

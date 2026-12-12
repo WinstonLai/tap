@@ -55,8 +55,8 @@ Critical quality rules:
 1. Every question MUST feel like a real data engineering task on Healthy 365 data — referencing the exact provided CSV filenames and exact column names.
 2. Total max_score across all questions MUST equal EXACTLY 100.
 3. For EVERY question, the sum of rubric[].points MUST equal that question's max_score EXACTLY.
-4. Every rubric[].patterns entry MUST be a valid JavaScript case-insensitive regex string (escape backslashes cleanly in JSON; never use nested quantifiers like (a+)+).
-5. Every model_answer_md MUST be thorough, accurate, and naturally contain the technical concepts matched by its own rubric so that our automated keyword rubric scores every model_answer_md at >= 85% (and off-topic text <= 20%).
+4. Every rubric[].patterns entry MUST be a valid JavaScript case-insensitive regex string (escape backslashes cleanly in JSON; never use nested quantifiers like (a+)+). Match specific technical/domain terms, SQL/PySpark identifiers, or Healthy 365 column names — NEVER generic everyday English words (e.g. "time", "after", "hour", "salt", "use", "check") or broad wildcards (".*", ".+") that could falsely match off-topic prose.
+5. For every question, design 2–4 concise rubric items whose integer points sum to max_score EXACTLY, and ensure model_answer_md explicitly includes the exact technical keywords/identifiers tested by EVERY rubric item so our automated self-check scores model_answer_md at >= 90% (and off-topic prose <= 10%).
 6. Include all three answer_type editors across the assessment:
    - "rich_text" for exploration, data quality analysis, governance/PDPA, and pipeline design explanations
    - "diagram_plus_text" for ERD and Star Schema / dimensional modelling questions (candidates draw in Excalidraw and explain in text)
@@ -156,9 +156,75 @@ export const ASSESSMENT_JSON_SCHEMA: Record<string, unknown> = {
   required: ['assessment_info', 'sections', 'questions', 'dataset_spec'],
 };
 
+export interface BlueprintSlot {
+  id: string;
+  section: 'A' | 'B' | 'C' | 'D';
+  marks: number;
+}
+
+/** Deterministic per-question mark allocation across sections A–D summing to EXACTLY 100. */
+export function buildMarkBlueprint(questionCount = 13): BlueprintSlot[] {
+  const n = Math.min(20, Math.max(5, Math.round(questionCount) || 13));
+
+  if (n === 13) {
+    return [
+      { id: 'A1', section: 'A', marks: 7 },
+      { id: 'A2', section: 'A', marks: 8 },
+      { id: 'A3', section: 'A', marks: 7 },
+      { id: 'B1', section: 'B', marks: 8 },
+      { id: 'B2', section: 'B', marks: 9 },
+      { id: 'B3', section: 'B', marks: 7 },
+      { id: 'C1', section: 'C', marks: 9 },
+      { id: 'C2', section: 'C', marks: 9 },
+      { id: 'C3', section: 'C', marks: 8 },
+      { id: 'C4', section: 'C', marks: 8 },
+      { id: 'D1', section: 'D', marks: 7 },
+      { id: 'D2', section: 'D', marks: 7 },
+      { id: 'D3', section: 'D', marks: 6 },
+    ];
+  }
+
+  // Allocate question counts across A, B, C, D (heaviest weight on Section C: SQL & PySpark)
+  const counts: Record<'A' | 'B' | 'C' | 'D', number> = { A: 1, B: 1, C: 2, D: 1 };
+  const order: Array<'C' | 'B' | 'A' | 'D'> = ['C', 'B', 'A', 'D'];
+  let remaining = n - 5;
+  let idx = 0;
+  while (remaining > 0) {
+    counts[order[idx % order.length]] += 1;
+    remaining -= 1;
+    idx += 1;
+  }
+
+  const base = Math.floor(100 / n);
+  let extra = 100 - base * n;
+  const slots: BlueprintSlot[] = [];
+  for (const sec of ['A', 'B', 'C', 'D'] as const) {
+    for (let i = 1; i <= counts[sec]; i++) {
+      slots.push({ id: `${sec}${i}`, section: sec, marks: base });
+    }
+  }
+  // Distribute remainder marks prioritizing Section C, then B, A, D
+  for (const sec of order) {
+    for (const slot of slots) {
+      if (extra <= 0) break;
+      if (slot.section === sec) {
+        slot.marks += 1;
+        extra -= 1;
+      }
+    }
+  }
+  return slots;
+}
+
 export function buildVariationPrompt(params: GenerationRequestParams): string {
   const questionCount = params.questionCount ?? 13;
   const schemaContext = formatSchemaContext(params.modules);
+  const blueprint = buildMarkBlueprint(questionCount);
+  const formatSectionSlots = (sec: 'A' | 'B' | 'C' | 'D') => {
+    const items = blueprint.filter((s) => s.section === sec);
+    const subtotal = items.reduce((sum, s) => sum + s.marks, 0);
+    return `${items.map((s) => `${s.id}=${s.marks}m`).join(', ')} (subtotal: ${subtotal} marks)`;
+  };
 
   const difficultyGuidance: Record<DifficultyLevel, string> = {
     intern: 'Data Engineering Intern (undergraduate/polytechnic final-year): practical SQL CTEs/window functions, PySpark DataFrame basics, clean ERD & star schema design, practical data quality & Singapore PDPA fundamentals.',
@@ -172,13 +238,14 @@ Recruitment Cycle: ${params.cycleName}
 Variation Theme: ${params.variationTheme}
 Target Level: ${difficultyGuidance[params.difficulty]}
 Variation Seed: ${params.seed} (use this to vary scenarios, business questions, edge cases, and phrasing so prior recruitment cycles' answers cannot be reused)
-Question Count: ${questionCount} questions across 4 sections (A, B, C, D), totalling EXACTLY 100 marks.
+Question Count: ${blueprint.length} questions across 4 sections (A, B, C, D), totalling EXACTLY 100 marks.
 ${params.customInstructions ? `Additional Admin Instructions: ${params.customInstructions}\n` : ''}
-Recommended Section Blueprint (adjust mark splits cleanly so total = 100):
-- Section A: Data Exploration & Quality (3 questions: mix of rich_text and code)
-- Section B: Data Modelling & Warehousing (3 questions: at least 2 diagram_plus_text for ERD & Star Schema + 1 rich_text)
-- Section C: SQL & PySpark Engineering (4 questions: all answer_type "code", solving real Healthy 365 analytics/ETL problems on the CSVs)
-- Section D: Pipeline Architecture, Governance & PDPA (3 questions: mix of rich_text and optional diagram_plus_text)
+MANDATORY Per-Question Mark Blueprint (follow these EXACT question IDs and max_score values so the total is guaranteed to equal 100):
+- Section A — Data Exploration & Quality (mix of rich_text and code): ${formatSectionSlots('A')}
+- Section B — Data Modelling & Warehousing (at least 2 diagram_plus_text for ERD & Star Schema + rich_text): ${formatSectionSlots('B')}
+- Section C — SQL & PySpark Engineering (all answer_type "code", solving real Healthy 365 analytics/ETL problems on the CSVs): ${formatSectionSlots('C')}
+- Section D — Pipeline Architecture, Governance & PDPA (mix of rich_text and optional diagram_plus_text): ${formatSectionSlots('D')}
+Grand total MUST equal 100 marks, and EVERY question's rubric[].points MUST sum to its exact max_score above.
 
 ${schemaContext}
 
