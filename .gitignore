@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.env
+.env.local
+.env.cli
+.DS_Store
+*.log
+
+# Confidential assessment content — NEVER commit to a public repo
+HPB_Interview_Materials/
+private/
+supabase/seed/

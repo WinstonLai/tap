@@ -1,0 +1,119 @@
+import { describe, expect, it } from 'vitest';
+import JSZip from 'jszip';
+import { synthesizeHealthy365Dataset } from './healthy365DataGen';
+import { validateGeneratedAssessment } from './validator';
+import { buildMockVariationPayload } from './mockVariation';
+import { buildZip } from './zipBuilder';
+import { callLlmJson, extractJsonObject } from './llmProviders';
+
+describe('Healthy 365 AI & Synthetic Data Engine', () => {
+  it('validates the mock Healthy 365 variation at 100 marks with all self-checks passing', () => {
+    const payload = buildMockVariationPayload({
+      cycleName: '2026-Q3',
+      variationTheme: 'NSC & MVPA Pipeline',
+      modules: ['heart_rate_mvpa', 'steps_nsc', 'badges_healthpoints'],
+      difficulty: 'intern',
+      seed: 42,
+    });
+    const report = validateGeneratedAssessment(payload);
+    expect(report.totalMarks).toBe(100);
+    expect(report.questionCount).toBe(13);
+    expect(report.errors).toEqual([]);
+    expect(report.valid).toBe(true);
+    expect(report.selfChecks.every((sc) => sc.modelPct >= 85 && sc.offTopicPct <= 20)).toBe(true);
+  });
+
+  it('rejects rubric sum mismatches, ReDoS regexes, and weak model answers', () => {
+    const payload = buildMockVariationPayload({
+      cycleName: 'Test',
+      variationTheme: 'Test',
+      modules: ['steps_nsc'],
+      difficulty: 'intern',
+      seed: 1,
+    });
+    payload.questions[0].max_score = 99; // breaks total=100 and rubric sum
+    payload.questions[1].rubric[0].patterns = ['(a+)+$']; // ReDoS nested quantifier
+    payload.questions[2].model_answer_md = 'unrelated short text'; // fails >= 85% self-check
+
+    const report = validateGeneratedAssessment(payload);
+    expect(report.valid).toBe(false);
+    expect(report.errors.some((e) => e.includes('expected exactly 100'))).toBe(true);
+    expect(report.errors.some((e) => e.includes('nested quantifier'))).toBe(true);
+    expect(report.errors.some((e) => e.includes('below 85% threshold'))).toBe(true);
+  });
+
+  it('synthesizes deterministic, relational Healthy 365 CSVs across all 6 modules with exact anomaly manifest', () => {
+    const spec = {
+      user_count: 100,
+      days: 14,
+      start_date: '2026-10-01',
+      modules: [
+        'heart_rate_mvpa' as const,
+        'steps_nsc' as const,
+        'meal_logging_edsh' as const,
+        'goals_challenges' as const,
+        'badges_healthpoints' as const,
+        'sleep_wellness' as const,
+      ],
+      anomalies: [],
+    };
+    const run1 = synthesizeHealthy365Dataset(spec, 777, 'Full Healthy 365');
+    const run2 = synthesizeHealthy365Dataset(spec, 777, 'Full Healthy 365');
+    const run3 = synthesizeHealthy365Dataset(spec, 888, 'Full Healthy 365');
+
+    // Deterministic for same seed, distinct for different seed
+    expect(run1.files.map((f) => f.filename)).toEqual([
+      'users.csv',
+      'heart_rate_telemetry.csv',
+      'daily_steps.csv',
+      'meal_logs.csv',
+      'user_goals.csv',
+      'badge_awards.csv',
+      'healthpoints_ledger.csv',
+      'sleep_logs.csv',
+      'DATA_DICTIONARY.md',
+    ]);
+    expect(run1.files[0].content).toBe(run2.files[0].content);
+    expect(run1.files[0].content).not.toBe(run3.files[0].content);
+
+    // Admin anomaly manifest populated, while candidate DATA_DICTIONARY.md has zero anomaly spoilers
+    expect(run1.anomalyManifest.length).toBeGreaterThanOrEqual(8);
+    const dict = run1.files.find((f) => f.filename === 'DATA_DICTIONARY.md')!.content;
+    expect(dict).toContain('220 - age');
+    expect(dict).not.toContain('injectedCount');
+    expect(dict).not.toContain('impossible_bpm');
+  });
+
+  it('packages synthesized files into a standard ZIP archive readable by JSZip', async () => {
+    const zipBytes = await buildZip([
+      { filename: 'users.csv', content: 'user_id,age\nH365-0001,28\nH365-0002,34\n'.repeat(20) },
+      { filename: 'DATA_DICTIONARY.md', content: '# Healthy 365 Data Dictionary\n' },
+    ]);
+    const loaded = await JSZip.loadAsync(zipBytes);
+    expect(Object.keys(loaded.files).sort()).toEqual(['DATA_DICTIONARY.md', 'users.csv']);
+    const usersCsv = await loaded.file('users.csv')!.async('string');
+    expect(usersCsv).toContain('H365-0001,28');
+  });
+
+  it('formats requests and extracts JSON across Gemini, OpenAI, and Anthropic providers', async () => {
+    expect(extractJsonObject<{ ok: boolean }>('```json\n{"ok":true}\n```')).toEqual({ ok: true });
+
+    const mockFetch = async (url: string | URL | Request): Promise<Response> => {
+      const s = String(url);
+      if (s.includes('generativelanguage.googleapis.com')) {
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"p":"gemini"}' }] } }] }));
+      }
+      if (s.includes('api.openai.com')) {
+        return new Response(JSON.stringify({ choices: [{ message: { content: '{"p":"openai"}' } }] }));
+      }
+      return new Response(JSON.stringify({ content: [{ type: 'text', text: '{"p":"anthropic"}' }] }));
+    };
+
+    const g = await callLlmJson({ provider: 'gemini', apiKey: 'k' }, 'sys', 'usr', mockFetch as typeof fetch);
+    const o = await callLlmJson({ provider: 'openai', apiKey: 'k' }, 'sys', 'usr', mockFetch as typeof fetch);
+    const a = await callLlmJson({ provider: 'anthropic', apiKey: 'k' }, 'sys', 'usr', mockFetch as typeof fetch);
+    expect(extractJsonObject(g.rawText)).toEqual({ p: 'gemini' });
+    expect(extractJsonObject(o.rawText)).toEqual({ p: 'openai' });
+    expect(extractJsonObject(a.rawText)).toEqual({ p: 'anthropic' });
+  });
+});

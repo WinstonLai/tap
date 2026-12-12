@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeAutoMarks,
+  effectiveScore,
+  extractDiagramText,
+  isAnswered,
+  MAX_SCAN_CHARS,
+  richTextToPlain,
+  scoreAnswer,
+  sectionTotals,
+} from './marking';
+import type { Question, RubricItem } from './types';
+
+describe('marking', () => {
+  it('extracts plain text iteratively from deeply nested Tiptap JSON and enforces MAX_SCAN_CHARS', () => {
+    const doc = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'MVPA uses 220 - age' }] },
+        { type: 'paragraph', content: [{ type: 'text', text: 'a'.repeat(MAX_SCAN_CHARS + 500) }] },
+      ],
+    };
+    const plain = richTextToPlain(doc);
+    expect(plain.startsWith('MVPA uses 220 - age\n')).toBe(true);
+    expect(plain.length).toBeLessThanOrEqual(MAX_SCAN_CHARS);
+  });
+
+  it('ignores deleted and opacity-0 diagram labels', () => {
+    const text = extractDiagramText({
+      elements: [
+        { type: 'text', text: 'dim_user', opacity: 100 },
+        { type: 'text', text: 'hidden_keyword', opacity: 0 },
+        { type: 'text', text: 'deleted_label', isDeleted: true, opacity: 100 },
+      ],
+    });
+    expect(text).toContain('dim_user');
+    expect(text).not.toContain('hidden_keyword');
+    expect(text).not.toContain('deleted_label');
+  });
+
+  it('scores answers with code fallback to text and caps at max_score', () => {
+    const rubric: RubricItem[] = [
+      { id: '1', label: 'Uses ROW_NUMBER', points: 6, patterns: ['row_number'], match: 'any', source: 'code' },
+      { id: '2', label: 'Uses 5000 steps', points: 6, patterns: ['5000', 'activity_date'], match: 'all', source: 'code' },
+    ];
+    const ans = {
+      rich_text_json: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'ROW_NUMBER() over activity_date >= 5000' }] }],
+      },
+      code: '',
+      diagram_scene: null,
+    };
+    const res = scoreAnswer(ans, rubric, 10);
+    expect(res.score).toBe(10); // capped at max_score
+    expect(res.hits.every((h) => h.matched)).toBe(true);
+    expect(isAnswered(ans)).toBe(true);
+  });
+
+  it('computes auto marks scoped to assessment_id and respects reviewer overrides', () => {
+    const questions: Question[] = [
+      {
+        assessment_id: 'a1',
+        id: 'A1',
+        section: 'A',
+        section_title: 'Section A',
+        sort_order: 1,
+        title: 'Q1',
+        prompt_md: 'p',
+        answer_type: 'rich_text',
+        max_score: 10,
+      },
+    ];
+    const keys = {
+      A1: {
+        rubric: [{ id: 'A1-1', label: 'Mentions PDPA', points: 10, patterns: ['pdpa'], match: 'any' as const, source: 'text' as const }],
+      },
+    };
+    const answers = {
+      A1: {
+        rich_text_json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Comply with Singapore PDPA.' }] }] },
+        code: null,
+        diagram_scene: null,
+      },
+    };
+    const { changed, marks } = computeAutoMarks('c1', 'a1', questions, keys, answers, {});
+    expect(changed).toHaveLength(1);
+    expect(changed[0].assessment_id).toBe('a1');
+    expect(changed[0].auto_score).toBe(10);
+
+    marks.A1.final_score = 8.5;
+    expect(effectiveScore(marks.A1)).toBe(8.5);
+    expect(sectionTotals(questions, marks).total).toBe(8.5);
+  });
+});

@@ -1,0 +1,152 @@
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { DATA_BUCKET, errorMessage, supabase } from '../../lib/supabase';
+import { useAuth } from '../../lib/auth';
+import { formatDateTime, formatDuration } from '../../lib/format';
+import type { Assessment, Question } from '../../lib/types';
+import { Alert, Badge, Button, Markdown, Spinner } from '../../components/ui';
+import CandidateHeader from '../../components/CandidateHeader';
+
+export default function WelcomePage() {
+  const { candidate, signOut } = useAuth();
+  const navigate = useNavigate();
+  const [assessment, setAssessment] = useState<Assessment | null>(null);
+  const [questions, setQuestions] = useState<Question[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    if (!candidate) return;
+    (async () => {
+      const [aRes, qRes] = await Promise.all([
+        supabase.from('assessments').select('*').eq('id', candidate.assessment_id).maybeSingle(),
+        supabase.from('questions').select('*').eq('assessment_id', candidate.assessment_id).order('sort_order'),
+      ]);
+      if (aRes.error || qRes.error) setError(await errorMessage(aRes.error ?? qRes.error));
+      setAssessment((aRes.data as Assessment | null) ?? null);
+      setQuestions((qRes.data ?? []) as Question[]);
+    })();
+  }, [candidate]);
+
+  const downloadSampleData = async () => {
+    if (!assessment?.sample_data_path) return;
+    setDownloading(true);
+    setError(null);
+    const { data, error: dlErr } = await supabase.storage
+      .from(DATA_BUCKET)
+      .createSignedUrl(assessment.sample_data_path, 600, { download: true });
+    setDownloading(false);
+    if (dlErr || !data) {
+      setError(`Could not prepare the sample data download: ${await errorMessage(dlErr)}`);
+      return;
+    }
+    window.location.assign(data.signedUrl);
+  };
+
+  if (!candidate) return null;
+  const started = candidate.status !== 'not_started';
+  const sections = [...new Map(questions.map((q) => [q.section, q.section_title])).entries()];
+
+  return (
+    <div className="min-h-screen">
+      <CandidateHeader
+        subtitle={assessment?.cycle_name}
+        right={<Button variant="ghost" onClick={() => signOut()}>Sign out</Button>}
+      />
+      <main className="mx-auto grid max-w-6xl gap-6 px-4 py-8 lg:grid-cols-[1fr_340px]">
+        <section className="rounded-xl border border-slate-200 bg-surface p-6 shadow-sm">
+          {error && <div className="mb-4"><Alert>{error}</Alert></div>}
+          {!assessment ? (
+            <Spinner label="Loading assessment instructions…" />
+          ) : (
+            <>
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <Badge tone="emerald">{assessment.cycle_name}</Badge>
+                <Badge tone="sky">Healthy 365 Data Engineering</Badge>
+              </div>
+              <h1 className="mb-4 text-2xl font-bold text-slate-800">{assessment.title}</h1>
+              <Markdown md={assessment.intro_md} />
+            </>
+          )}
+        </section>
+
+        <aside className="space-y-4">
+          <div className="rounded-xl border border-slate-200 bg-surface p-5 shadow-sm">
+            <p className="text-xs font-medium text-slate-500 uppercase">Signed in as</p>
+            <p className="mt-1 font-semibold text-slate-800">{candidate.full_name || candidate.email}</p>
+            <p className="text-sm text-slate-600">{candidate.email}</p>
+            <dl className="mt-4 space-y-2 text-sm">
+              <div className="flex justify-between">
+                <dt className="text-slate-500">Access until</dt>
+                <dd className="font-medium">{formatDateTime(candidate.access_expires_at)}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-slate-500">Active time so far</dt>
+                <dd className="font-mono font-medium">{formatDuration(candidate.active_seconds)}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-slate-500">Questions</dt>
+                <dd className="font-medium">
+                  {questions.length} · {questions.reduce((n, q) => n + Number(q.max_score), 0)} marks
+                </dd>
+              </div>
+            </dl>
+            <Button className="mt-5 w-full" onClick={() => navigate('/assessment')} disabled={!questions.length}>
+              {started ? 'Resume assessment →' : 'Start assessment →'}
+            </Button>
+            <p className="mt-2.5 text-xs text-slate-500">
+              The timer counts only active time on the assessment pages. Total elapsed time from when you first open the
+              assessment to submission is also recorded.
+            </p>
+          </div>
+
+          {assessment?.sample_data_path && (
+            <div className="rounded-xl border border-slate-200 bg-surface p-5 shadow-sm">
+              <h2 className="font-semibold text-slate-800">Healthy 365 Sample Dataset</h2>
+              {assessment.sample_data_files?.length > 0 ? (
+                <ul className="mt-2 space-y-1 text-xs text-slate-600">
+                  {assessment.sample_data_files.map((f) => (
+                    <li key={f.filename} className="flex items-center justify-between gap-2">
+                      <code className="font-mono text-emerald-700 dark:text-emerald-300">{f.filename}</code>
+                      <span className="text-slate-500">{f.rows.toLocaleString()} rows</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1 text-sm text-slate-600">
+                  Download the sample CSV tables and data dictionary for this assessment.
+                </p>
+              )}
+              <Button
+                variant="secondary"
+                className="mt-3 w-full"
+                onClick={downloadSampleData}
+                disabled={downloading}
+              >
+                {downloading ? 'Preparing download…' : '⬇ Download sample data (.zip)'}
+              </Button>
+            </div>
+          )}
+
+          {sections.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-surface p-5 shadow-sm">
+              <h2 className="mb-2 font-semibold text-slate-800">Sections</h2>
+              <ul className="space-y-1.5 text-sm">
+                {sections.map(([s, title]) => {
+                  const qs = questions.filter((q) => q.section === s);
+                  const marks = qs.reduce((n, q) => n + Number(q.max_score), 0);
+                  return (
+                    <li key={s} className="flex justify-between gap-2">
+                      <span className="text-slate-700">{title.replace(/^Section \w+: /, `${s}. `)}</span>
+                      <span className="shrink-0 text-slate-500">{marks} marks</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </aside>
+      </main>
+    </div>
+  );
+}

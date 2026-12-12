@@ -1,0 +1,436 @@
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { errorMessage, supabase } from '../../lib/supabase';
+import { useAuth } from '../../lib/auth';
+import type { Answer, AnswerPatch, Assessment, CodeLanguage, Question } from '../../lib/types';
+import { formatDuration } from '../../lib/format';
+import { isAnswered } from '../../lib/marking';
+import { useActiveTimer } from '../../lib/useActiveTimer';
+import { useAutosave } from '../../lib/useAutosave';
+import { flushAllDiagrams } from '../../lib/diagramFlush';
+import CandidateHeader from '../../components/CandidateHeader';
+import RichTextEditor from '../../components/RichTextEditor';
+import CodeEditor from '../../components/CodeEditor';
+import { Alert, Badge, Button, Markdown, Modal, Spinner } from '../../components/ui';
+
+const DiagramEditor = lazy(() => import('../../components/DiagramEditor'));
+
+export default function AssessmentPage() {
+  const { candidate, refreshCandidate, signOut } = useAuth();
+  const navigate = useNavigate();
+
+  const [assessment, setAssessment] = useState<Assessment | null>(null);
+  const [questions, setQuestions] = useState<Question[]>([]);
+  const [answers, setAnswers] = useState<Record<string, Answer>>({});
+  const [activeId, setActiveId] = useState<string>('');
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [recoveredCount, setRecoveredCount] = useState(0);
+  const [submitModalOpen, setSubmitModalOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [savingExit, setSavingExit] = useState(false);
+
+  const canEdit = Boolean(candidate && candidate.is_active && candidate.status !== 'submitted');
+
+  const {
+    status: saveStatus,
+    errorText: saveError,
+    hasPermanentError,
+    enqueue,
+    flushAll,
+    recoverLocalEdits,
+  } = useAutosave(candidate?.id, candidate?.assessment_id, canEdit);
+
+  const { activeSeconds, isPaused, pause } = useActiveTimer({
+    enabled: canEdit && !loading,
+    initialSeconds: candidate?.active_seconds ?? 0,
+    onAccessError: () => {
+      void refreshCandidate();
+    },
+  });
+
+  useEffect(() => {
+    if (!candidate) return;
+    let active = true;
+    (async () => {
+      setLoading(true);
+      const [aRes, qRes, ansRes] = await Promise.all([
+        supabase.from('assessments').select('*').eq('id', candidate.assessment_id).maybeSingle(),
+        supabase.from('questions').select('*').eq('assessment_id', candidate.assessment_id).order('sort_order'),
+        supabase.from('answers').select('*').eq('candidate_id', candidate.id),
+      ]);
+      if (!active) return;
+      if (aRes.error || qRes.error || ansRes.error) {
+        setLoadError(await errorMessage(aRes.error ?? qRes.error ?? ansRes.error));
+        setLoading(false);
+        return;
+      }
+      const qList = (qRes.data ?? []) as Question[];
+      const serverMap: Record<string, Answer> = {};
+      for (const row of (ansRes.data ?? []) as Answer[]) {
+        serverMap[row.question_id] = row;
+      }
+      const { merged, recoveredCount: rec } = recoverLocalEdits(serverMap);
+      setAssessment((aRes.data as Assessment | null) ?? null);
+      setQuestions(qList);
+      setAnswers(merged);
+      setRecoveredCount(rec);
+      if (qList.length && !activeId) setActiveId(qList[0].id);
+      setLoading(false);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [candidate?.id, candidate?.assessment_id]);
+
+  const currentQ = useMemo(() => questions.find((q) => q.id === activeId) ?? questions[0] ?? null, [questions, activeId]);
+  const currentIdx = currentQ ? questions.findIndex((q) => q.id === currentQ.id) : -1;
+
+  const updateAnswer = (questionId: string, patch: AnswerPatch, channel: 'main' | 'diagram' = 'main') => {
+    if (!candidate) return;
+    setAnswers((prev) => {
+      const existing: Answer = prev[questionId] ?? {
+        candidate_id: candidate.id,
+        assessment_id: candidate.assessment_id,
+        question_id: questionId,
+        rich_text_json: null,
+        rich_text_html: null,
+        rich_text_plain: null,
+        code: null,
+        code_language: 'sql',
+        diagram_scene: null,
+        diagram_png: null,
+        updated_at: new Date().toISOString(),
+      };
+      return {
+        ...prev,
+        [questionId]: { ...existing, ...patch },
+      };
+    });
+    enqueue(questionId, patch, channel);
+  };
+
+  const handleSaveAndExit = async () => {
+    setSavingExit(true);
+    await flushAllDiagrams();
+    await flushAll();
+    await pause();
+    setSavingExit(false);
+    await signOut();
+  };
+
+  const handleSubmit = async () => {
+    if (hasPermanentError) return;
+    setSubmitting(true);
+    await flushAllDiagrams();
+    await flushAll();
+    const { error } = await supabase.rpc('submit_assessment');
+    setSubmitting(false);
+    if (error) {
+      setLoadError(await errorMessage(error));
+      setSubmitModalOpen(false);
+      return;
+    }
+    await refreshCandidate();
+    navigate('/submitted', { replace: true });
+  };
+
+  const answeredCount = questions.filter((q) => isAnswered(answers[q.id])).length;
+
+  const saveLabel =
+    saveStatus === 'saving'
+      ? 'Saving…'
+      : saveStatus === 'saved'
+        ? 'All changes saved'
+        : saveStatus === 'permanent_error'
+          ? 'Not saved (action needed)'
+          : saveStatus === 'error'
+            ? 'Offline / retrying…'
+            : 'Autosave ready';
+
+  if (loading) {
+    return (
+      <div className="min-h-screen">
+        <CandidateHeader />
+        <div className="mx-auto max-w-4xl p-8">
+          <Spinner label="Loading assessment workspace…" />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen">
+      <CandidateHeader
+        subtitle={assessment ? `${assessment.cycle_name} · ${assessment.title}` : undefined}
+        right={
+          <div className="flex items-center gap-2">
+            <span className="hidden rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs text-slate-700 sm:inline-block">
+              {isPaused ? 'Paused' : 'Active'}: {formatDuration(activeSeconds)}
+            </span>
+            <Badge
+              tone={
+                saveStatus === 'permanent_error'
+                  ? 'rose'
+                  : saveStatus === 'error'
+                    ? 'amber'
+                    : saveStatus === 'saved'
+                      ? 'emerald'
+                      : 'slate'
+              }
+            >
+              {saveLabel}
+            </Badge>
+            <Button variant="secondary" size="sm" onClick={() => navigate('/')} disabled={savingExit}>
+              Overview
+            </Button>
+            <Button variant="secondary" size="sm" onClick={handleSaveAndExit} disabled={savingExit}>
+              {savingExit ? 'Saving…' : 'Save & exit'}
+            </Button>
+            <Button size="sm" onClick={() => setSubmitModalOpen(true)} disabled={hasPermanentError}>
+              Review & submit
+            </Button>
+          </div>
+        }
+      />
+
+      <div className="mx-auto grid max-w-7xl gap-6 px-4 py-6 lg:grid-cols-[260px_1fr]">
+        {/* Question navigator */}
+        <aside className="space-y-3">
+          <div className="rounded-xl border border-slate-200 bg-surface p-4 shadow-sm">
+            <div className="mb-3 flex items-center justify-between text-xs font-medium text-slate-500">
+              <span>PROGRESS</span>
+              <span>
+                {answeredCount} / {questions.length} answered
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+              <div
+                className="h-full rounded-full bg-emerald-600 transition-all"
+                style={{ width: `${questions.length ? (answeredCount / questions.length) * 100 : 0}%` }}
+              />
+            </div>
+
+            <nav className="mt-4 space-y-1">
+              {questions.map((q) => {
+                const answered = isAnswered(answers[q.id]);
+                const selected = q.id === currentQ?.id;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={async () => {
+                      await flushAllDiagrams();
+                      setActiveId(q.id);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                      selected
+                        ? 'bg-emerald-50 font-semibold text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-200'
+                        : 'text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="truncate">
+                      <span className="mr-1.5 font-mono">{q.id}</span>
+                      {q.title}
+                    </span>
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        answered ? 'bg-emerald-500' : 'bg-slate-300'
+                      }`}
+                      title={answered ? 'Answered' : 'Not answered'}
+                    />
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        </aside>
+
+        {/* Main question editor */}
+        <main className="space-y-4">
+          {loadError && <Alert tone="rose">{loadError}</Alert>}
+          {saveError && <Alert tone={hasPermanentError ? 'rose' : 'amber'}>{saveError}</Alert>}
+          {recoveredCount > 0 && (
+            <Alert tone="sky">
+              Recovered {recoveredCount} unsynced local edit{recoveredCount === 1 ? '' : 's'} from this browser and queued them to save.
+            </Alert>
+          )}
+
+          {currentQ && (
+            <div className="rounded-xl border border-slate-200 bg-surface p-6 shadow-sm">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Badge tone="indigo">{currentQ.section_title}</Badge>
+                  <Badge tone="slate">{currentQ.max_score} marks</Badge>
+                  <Badge tone="sky">
+                    {currentQ.answer_type === 'code'
+                      ? 'SQL / PySpark'
+                      : currentQ.answer_type === 'diagram_plus_text'
+                        ? 'Diagram + Explanation'
+                        : 'Written Response'}
+                  </Badge>
+                </div>
+                <span className="font-mono text-xs text-slate-500">
+                  Question {currentIdx + 1} of {questions.length}
+                </span>
+              </div>
+
+              <h1 className="text-xl font-bold text-slate-800">
+                {currentQ.id}. {currentQ.title}
+              </h1>
+
+              <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4">
+                <Markdown md={currentQ.prompt_md} />
+              </div>
+
+              <div className="mt-6 space-y-5">
+                {currentQ.answer_type === 'code' && (
+                  <>
+                    <div>
+                      <label className="mb-2 block text-sm font-medium text-slate-700">SQL or PySpark Solution</label>
+                      <CodeEditor
+                        key={`${currentQ.id}-code`}
+                        value={answers[currentQ.id]?.code ?? ''}
+                        language={(answers[currentQ.id]?.code_language ?? 'sql') as CodeLanguage}
+                        disabled={!canEdit}
+                        onChange={(code) => updateAnswer(currentQ.id, { code }, 'main')}
+                        onLanguageChange={(code_language) => updateAnswer(currentQ.id, { code_language }, 'main')}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-2 block text-sm font-medium text-slate-700">
+                        Assumptions &amp; Explanation Notes (optional)
+                      </label>
+                      <RichTextEditor
+                        key={`${currentQ.id}-notes`}
+                        value={answers[currentQ.id]?.rich_text_json ?? null}
+                        disabled={!canEdit}
+                        onChange={({ json, html, plain }) =>
+                          updateAnswer(
+                            currentQ.id,
+                            { rich_text_json: json, rich_text_html: html, rich_text_plain: plain },
+                            'main',
+                          )
+                        }
+                      />
+                    </div>
+                  </>
+                )}
+
+                {currentQ.answer_type === 'diagram_plus_text' && (
+                  <>
+                    <div>
+                      <label className="mb-2 block text-sm font-medium text-slate-700">
+                        Diagram Canvas (ERD / Star Schema)
+                      </label>
+                      <Suspense fallback={<Spinner label="Loading Excalidraw diagram canvas…" />}>
+                        <DiagramEditor
+                          key={`${currentQ.id}-diagram`}
+                          initialScene={answers[currentQ.id]?.diagram_scene ?? null}
+                          disabled={!canEdit}
+                          onSaveDiagram={(diagram_scene, diagram_png) =>
+                            updateAnswer(currentQ.id, { diagram_scene, diagram_png }, 'diagram')
+                          }
+                        />
+                      </Suspense>
+                    </div>
+                    <div>
+                      <label className="mb-2 block text-sm font-medium text-slate-700">
+                        Design Explanation &amp; Grain / Key Decisions
+                      </label>
+                      <RichTextEditor
+                        key={`${currentQ.id}-desc`}
+                        value={answers[currentQ.id]?.rich_text_json ?? null}
+                        disabled={!canEdit}
+                        onChange={({ json, html, plain }) =>
+                          updateAnswer(
+                            currentQ.id,
+                            { rich_text_json: json, rich_text_html: html, rich_text_plain: plain },
+                            'main',
+                          )
+                        }
+                      />
+                    </div>
+                  </>
+                )}
+
+                {currentQ.answer_type === 'rich_text' && (
+                  <div>
+                    <label className="mb-2 block text-sm font-medium text-slate-700">Your Answer</label>
+                    <RichTextEditor
+                      key={`${currentQ.id}-rt`}
+                      value={answers[currentQ.id]?.rich_text_json ?? null}
+                      disabled={!canEdit}
+                      onChange={({ json, html, plain }) =>
+                        updateAnswer(
+                          currentQ.id,
+                          { rich_text_json: json, rich_text_html: html, rich_text_plain: plain },
+                          'main',
+                        )
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-6 flex items-center justify-between border-t border-slate-200 pt-4">
+                <Button
+                  variant="secondary"
+                  disabled={currentIdx <= 0}
+                  onClick={async () => {
+                    await flushAllDiagrams();
+                    setActiveId(questions[currentIdx - 1].id);
+                  }}
+                >
+                  ← Previous
+                </Button>
+                {currentIdx < questions.length - 1 ? (
+                  <Button
+                    onClick={async () => {
+                      await flushAllDiagrams();
+                      setActiveId(questions[currentIdx + 1].id);
+                    }}
+                  >
+                    Next →
+                  </Button>
+                ) : (
+                  <Button onClick={() => setSubmitModalOpen(true)} disabled={hasPermanentError}>
+                    Review &amp; submit →
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      <Modal open={submitModalOpen} title="Review & Submit Assessment" onClose={() => setSubmitModalOpen(false)}>
+        <p className="text-sm text-slate-600">
+          You have answered <strong>{answeredCount}</strong> of <strong>{questions.length}</strong> questions. Once
+          submitted, you will no longer be able to edit your answers unless an administrator reopens your assessment.
+        </p>
+
+        {answeredCount < questions.length && (
+          <div className="mt-3">
+            <Alert tone="amber">
+              Unanswered questions:{' '}
+              {questions
+                .filter((q) => !isAnswered(answers[q.id]))
+                .map((q) => q.id)
+                .join(', ')}
+            </Alert>
+          </div>
+        )}
+
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setSubmitModalOpen(false)} disabled={submitting}>
+            Keep editing
+          </Button>
+          <Button onClick={handleSubmit} disabled={submitting || hasPermanentError}>
+            {submitting ? 'Submitting…' : 'Confirm & submit'}
+          </Button>
+        </div>
+      </Modal>
+    </div>
+  );
+}
