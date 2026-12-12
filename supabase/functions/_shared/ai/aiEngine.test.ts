@@ -4,7 +4,7 @@ import { synthesizeHealthy365Dataset } from './healthy365DataGen';
 import { validateGeneratedAssessment } from './validator';
 import { buildMockVariationPayload } from './mockVariation';
 import { buildZip } from './zipBuilder';
-import { callLlmJson, extractJsonObject } from './llmProviders';
+import { callLlmJson, DEFAULT_MODELS, extractJsonObject } from './llmProviders';
 
 describe('Healthy 365 AI & Synthetic Data Engine', () => {
   it('validates the mock Healthy 365 variation at 100 marks with all self-checks passing', () => {
@@ -98,10 +98,25 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
   it('formats requests and extracts JSON across Gemini, OpenAI, and Anthropic providers', async () => {
     expect(extractJsonObject<{ ok: boolean }>('```json\n{"ok":true}\n```')).toEqual({ ok: true });
 
+    const seenUrls: string[] = [];
     const mockFetch = async (url: string | URL | Request): Promise<Response> => {
       const s = String(url);
+      seenUrls.push(s);
       if (s.includes('generativelanguage.googleapis.com')) {
-        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"p":"gemini"}' }] } }] }));
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    { thought: true, text: 'internal reasoning' },
+                    { text: '{"p":"gemini"}' },
+                  ],
+                },
+              },
+            ],
+          }),
+        );
       }
       if (s.includes('api.openai.com')) {
         return new Response(JSON.stringify({ choices: [{ message: { content: '{"p":"openai"}' } }] }));
@@ -110,8 +125,18 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
     };
 
     const g = await callLlmJson({ provider: 'gemini', apiKey: 'k' }, 'sys', 'usr', mockFetch as typeof fetch);
+    const gPrefixed = await callLlmJson(
+      { provider: 'gemini', apiKey: 'k', model: 'models/gemini-3.5-flash-lite' },
+      'sys',
+      'usr',
+      mockFetch as typeof fetch,
+    );
     const o = await callLlmJson({ provider: 'openai', apiKey: 'k' }, 'sys', 'usr', mockFetch as typeof fetch);
     const a = await callLlmJson({ provider: 'anthropic', apiKey: 'k' }, 'sys', 'usr', mockFetch as typeof fetch);
+    expect(DEFAULT_MODELS.gemini).toBe('gemini-3.5-flash-lite');
+    expect(g.model).toBe('gemini-3.5-flash-lite');
+    expect(gPrefixed.model).toBe('gemini-3.5-flash-lite');
+    expect(seenUrls[1]).toContain('/models/gemini-3.5-flash-lite:generateContent');
     expect(extractJsonObject(g.rawText)).toEqual({ p: 'gemini' });
     expect(extractJsonObject(o.rawText)).toEqual({ p: 'openai' });
     expect(extractJsonObject(a.rawText)).toEqual({ p: 'anthropic' });

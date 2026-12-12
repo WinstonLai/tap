@@ -17,7 +17,7 @@ export interface LlmCompletionResult {
 }
 
 export const DEFAULT_MODELS: Record<AiProviderName, string> = {
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-3.5-flash-lite',
   openai: 'gpt-4.1-mini',
   anthropic: 'claude-sonnet-4-20250514',
 };
@@ -55,7 +55,8 @@ export async function callLlmJson(
   }
 
   if (config.provider === 'gemini') {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
+    const geminiModel = model.replace(/^models\//, '');
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
     const res = await fetchImpl(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -73,11 +74,15 @@ export async function callLlmJson(
       throw new Error(`Gemini API error (${res.status}): ${errText.slice(0, 400)}`);
     }
     const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
     };
-    const rawText = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+    const rawText =
+      data.candidates?.[0]?.content?.parts
+        ?.filter((p) => !p.thought)
+        .map((p) => p.text ?? '')
+        .join('') ?? '';
     if (!rawText) throw new Error('Gemini returned an empty response.');
-    return { provider: 'gemini', model, rawText };
+    return { provider: 'gemini', model: geminiModel, rawText };
   }
 
   if (config.provider === 'openai') {
