@@ -106,6 +106,12 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
       extractJsonObject<{ questions: Array<{ id: string }> }>(`\`\`\`json\n${jsonWithEmbeddedCodeFence}\n\`\`\``)
         .questions[0].id,
     ).toBe('C1');
+    // Unescaped regex backslashes (\d, \s, \.), raw newlines in strings, and trailing commas should auto-repair
+    const sloppyJson =
+      String.raw`{"patterns": ["\\d+", "\d+", "\s+mvpa\.min", "\w+",], "note": "line1` + '\n' + String.raw`line2",}`;
+    const repaired = extractJsonObject<{ patterns: string[]; note: string }>(sloppyJson);
+    expect(repaired.patterns).toEqual(['\\d+', '\\d+', '\\s+mvpa\\.min', '\\w+']);
+    expect(repaired.note).toBe('line1\nline2');
 
     const seenUrls: string[] = [];
     const mockFetch = async (url: string | URL | Request): Promise<Response> => {
