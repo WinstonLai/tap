@@ -18,9 +18,11 @@ import {
 } from '../_shared/ai/healthy365Domain.ts';
 import { callLlmJson, DEFAULT_MODELS, extractJsonObject } from '../_shared/ai/llmProviders.ts';
 import {
+  ASSESSMENT_JSON_SCHEMA,
   buildRepairPrompt,
   buildSingleQuestionPrompt,
   buildVariationPrompt,
+  SINGLE_QUESTION_JSON_SCHEMA,
   SYSTEM_PROMPT,
 } from '../_shared/ai/promptBuilder.ts';
 import { normalizeGeneratedPayload, validateGeneratedAssessment, validateQuestion } from '../_shared/ai/validator.ts';
@@ -137,7 +139,7 @@ Deno.serve(async (req) => {
           customInstructions,
         });
         const llmRes = await callLlmJson(
-          { provider: resolved.provider, apiKey: resolved.apiKey, model },
+          { provider: resolved.provider, apiKey: resolved.apiKey, model, jsonSchema: ASSESSMENT_JSON_SCHEMA },
           SYSTEM_PROMPT,
           prompt,
         );
@@ -150,7 +152,13 @@ Deno.serve(async (req) => {
         let validation = validateGeneratedAssessment(payload);
         if (!validation.valid) {
           const repairRes = await callLlmJson(
-            { provider: resolved.provider, apiKey: resolved.apiKey, model, temperature: 0.2 },
+            {
+              provider: resolved.provider,
+              apiKey: resolved.apiKey,
+              model,
+              temperature: 0.2,
+              jsonSchema: ASSESSMENT_JSON_SCHEMA,
+            },
             SYSTEM_PROMPT,
             buildRepairPrompt(payload, validation.errors),
           );
@@ -299,7 +307,7 @@ Deno.serve(async (req) => {
         );
 
         const llmRes = await callLlmJson(
-          { provider: resolved.provider, apiKey: resolved.apiKey, model },
+          { provider: resolved.provider, apiKey: resolved.apiKey, model, jsonSchema: SINGLE_QUESTION_JSON_SCHEMA },
           SYSTEM_PROMPT,
           prompt,
         );

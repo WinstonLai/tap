@@ -18,7 +18,12 @@ import {
   type Healthy365ModuleId,
 } from '../supabase/functions/_shared/ai/healthy365Domain.ts';
 import { callLlmJson, DEFAULT_MODELS, extractJsonObject } from '../supabase/functions/_shared/ai/llmProviders.ts';
-import { buildRepairPrompt, buildVariationPrompt, SYSTEM_PROMPT } from '../supabase/functions/_shared/ai/promptBuilder.ts';
+import {
+  ASSESSMENT_JSON_SCHEMA,
+  buildRepairPrompt,
+  buildVariationPrompt,
+  SYSTEM_PROMPT,
+} from '../supabase/functions/_shared/ai/promptBuilder.ts';
 import { normalizeGeneratedPayload, validateGeneratedAssessment } from '../supabase/functions/_shared/ai/validator.ts';
 import { synthesizeHealthy365Dataset } from '../supabase/functions/_shared/ai/healthy365DataGen.ts';
 import { buildZip } from '../supabase/functions/_shared/ai/zipBuilder.ts';
@@ -117,14 +122,18 @@ Options:
 
     console.log(`[CLI] Generating Healthy 365 variation via ${provider} (${model})...`);
     const prompt = buildVariationPrompt({ cycleName, variationTheme, modules, difficulty, questionCount, seed });
-    const llmRes = await callLlmJson({ provider, apiKey, model }, SYSTEM_PROMPT, prompt);
+    const llmRes = await callLlmJson(
+      { provider, apiKey, model, jsonSchema: ASSESSMENT_JSON_SCHEMA },
+      SYSTEM_PROMPT,
+      prompt,
+    );
     payload = normalizeGeneratedPayload(extractJsonObject<GeneratedAssessmentPayload>(llmRes.rawText), modules);
 
     const check1 = validateGeneratedAssessment(payload);
     if (!check1.valid) {
       console.log(`[CLI] Running 1-shot AI repair pass for ${check1.errors.length} validation issue(s)...`);
       const repaired = await callLlmJson(
-        { provider, apiKey, model, temperature: 0.2 },
+        { provider, apiKey, model, temperature: 0.2, jsonSchema: ASSESSMENT_JSON_SCHEMA },
         SYSTEM_PROMPT,
         buildRepairPrompt(payload, check1.errors),
       );

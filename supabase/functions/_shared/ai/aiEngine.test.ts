@@ -5,6 +5,7 @@ import { validateGeneratedAssessment } from './validator';
 import { buildMockVariationPayload } from './mockVariation';
 import { buildZip } from './zipBuilder';
 import { callLlmJson, DEFAULT_MODELS, extractJsonObject } from './llmProviders';
+import { ASSESSMENT_JSON_SCHEMA } from './promptBuilder';
 
 describe('Healthy 365 AI & Synthetic Data Engine', () => {
   it('validates the mock Healthy 365 variation at 100 marks with all self-checks passing', () => {
@@ -114,9 +115,11 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
     expect(repaired.note).toBe('line1\nline2');
 
     const seenUrls: string[] = [];
-    const mockFetch = async (url: string | URL | Request): Promise<Response> => {
+    const seenBodies: string[] = [];
+    const mockFetch = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const s = String(url);
       seenUrls.push(s);
+      seenBodies.push(String(init?.body ?? ''));
       if (s.includes('generativelanguage.googleapis.com')) {
         // Simulate 503 overload on the primary Gemini model to verify automatic fallback
         if (s.includes('gemini-3.6-flash') && seenUrls.length === 1) {
@@ -143,7 +146,12 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
       return new Response(JSON.stringify({ content: [{ type: 'text', text: '{"p":"anthropic"}' }] }));
     };
 
-    const g = await callLlmJson({ provider: 'gemini', apiKey: 'k' }, 'sys', 'usr', mockFetch as typeof fetch);
+    const g = await callLlmJson(
+      { provider: 'gemini', apiKey: 'k', jsonSchema: ASSESSMENT_JSON_SCHEMA },
+      'sys',
+      'usr',
+      mockFetch as typeof fetch,
+    );
     const gPrefixed = await callLlmJson(
       { provider: 'gemini', apiKey: 'k', model: 'models/gemini-3.6-flash' },
       'sys',
@@ -156,6 +164,7 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
     expect(g.model).toBe('gemini-3.8-flash'); // fell back after 503 on gemini-3.6-flash
     expect(gPrefixed.model).toBe('gemini-3.6-flash');
     expect(seenUrls[2]).toContain('/models/gemini-3.6-flash:generateContent');
+    expect(JSON.parse(seenBodies[1]).generationConfig.responseJsonSchema).toEqual(ASSESSMENT_JSON_SCHEMA);
     expect(extractJsonObject(g.rawText)).toEqual({ p: 'gemini' });
     expect(extractJsonObject(o.rawText)).toEqual({ p: 'openai' });
     expect(extractJsonObject(a.rawText)).toEqual({ p: 'anthropic' });

@@ -8,6 +8,7 @@ export interface LlmConfig {
   apiKey: string;
   model?: string;
   temperature?: number;
+  jsonSchema?: Record<string, unknown>;
 }
 
 export interface LlmCompletionResult {
@@ -157,6 +158,7 @@ export async function callLlmJson(
             temperature,
             maxOutputTokens: 32768,
             responseMimeType: 'application/json',
+            ...(config.jsonSchema ? { responseJsonSchema: config.jsonSchema } : {}),
           },
         }),
       });

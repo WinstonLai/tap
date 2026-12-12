@@ -61,7 +61,100 @@ Critical quality rules:
    - "rich_text" for exploration, data quality analysis, governance/PDPA, and pipeline design explanations
    - "diagram_plus_text" for ERD and Star Schema / dimensional modelling questions (candidates draw in Excalidraw and explain in text)
    - "code" for SQL / PySpark engineering questions (provide clean SQL and/or PySpark in model_answer_md)
-7. Never put confidential hints or anomaly exact counts inside prompt_md; candidates must discover data quality issues by inspecting the sample CSVs.`;
+7. Never put confidential hints or anomaly exact counts inside prompt_md; candidates must discover data quality issues by inspecting the sample CSVs.
+8. Inside SQL and PySpark code snippets in model_answer_md, prefer single quotes ('...') over double quotes so JSON escaping stays clean and concise.`;
+
+const RUBRIC_ITEM_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    label: { type: 'string' },
+    points: { type: 'number' },
+    patterns: { type: 'array', items: { type: 'string' } },
+    match: { type: 'string', enum: ['any', 'all'] },
+    source: { type: 'string', enum: ['any', 'text', 'code', 'diagram'] },
+  },
+  required: ['label', 'points', 'patterns', 'match', 'source'],
+} as const;
+
+export const SINGLE_QUESTION_JSON_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    id: { type: 'string' },
+    section: { type: 'string' },
+    title: { type: 'string' },
+    answer_type: { type: 'string', enum: ['rich_text', 'code', 'diagram_plus_text'] },
+    max_score: { type: 'number' },
+    prompt_md: { type: 'string' },
+    model_answer_md: { type: 'string' },
+    rubric: { type: 'array', items: RUBRIC_ITEM_JSON_SCHEMA },
+  },
+  required: ['id', 'section', 'title', 'answer_type', 'max_score', 'prompt_md', 'model_answer_md', 'rubric'],
+};
+
+export const ASSESSMENT_JSON_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    assessment_info: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        intro_md: { type: 'string' },
+      },
+      required: ['title', 'intro_md'],
+    },
+    sections: {
+      type: 'object',
+      properties: {
+        A: { type: 'string' },
+        B: { type: 'string' },
+        C: { type: 'string' },
+        D: { type: 'string' },
+      },
+      required: ['A', 'B', 'C', 'D'],
+    },
+    questions: {
+      type: 'array',
+      items: SINGLE_QUESTION_JSON_SCHEMA,
+    },
+    dataset_spec: {
+      type: 'object',
+      properties: {
+        user_count: { type: 'integer' },
+        days: { type: 'integer' },
+        start_date: { type: 'string' },
+        modules: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: [
+              'heart_rate_mvpa',
+              'steps_nsc',
+              'meal_logging_edsh',
+              'goals_challenges',
+              'badges_healthpoints',
+              'sleep_wellness',
+            ],
+          },
+        },
+        anomalies: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              table: { type: 'string' },
+              code: { type: 'string' },
+              rate: { type: 'number' },
+              notes: { type: 'string' },
+            },
+            required: ['table', 'code', 'rate'],
+          },
+        },
+      },
+      required: ['user_count', 'days', 'start_date', 'modules', 'anomalies'],
+    },
+  },
+  required: ['assessment_info', 'sections', 'questions', 'dataset_spec'],
+};
 
 export function buildVariationPrompt(params: GenerationRequestParams): string {
   const questionCount = params.questionCount ?? 13;
