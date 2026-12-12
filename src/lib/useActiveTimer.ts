@@ -1,0 +1,127 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { supabase } from './supabase';
+import type { Candidate } from './types';
+
+const HEARTBEAT_INTERVAL_MS = 30_000;
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+const RETRY_COOLDOWN_MS = 5_000;
+
+export interface ActiveTimerOptions {
+  enabled: boolean;
+  initialSeconds: number;
+  onCandidateUpdate?: (c: Candidate) => void;
+  onAccessError?: (code: 'ACCESS_EXPIRED' | 'ACCESS_NOT_STARTED') => void;
+}
+
+export function useActiveTimer({
+  enabled,
+  initialSeconds,
+  onCandidateUpdate,
+  onAccessError,
+}: ActiveTimerOptions) {
+  const [activeSeconds, setActiveSeconds] = useState(initialSeconds);
+  const [isPaused, setIsPaused] = useState(false);
+
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastFailedAtRef = useRef<number>(0);
+  const isPausedRef = useRef<boolean>(false);
+  const onUpdateRef = useRef(onCandidateUpdate);
+  const onAccessErrorRef = useRef(onAccessError);
+  onUpdateRef.current = onCandidateUpdate;
+  onAccessErrorRef.current = onAccessError;
+
+  useEffect(() => {
+    setActiveSeconds(initialSeconds);
+  }, [initialSeconds]);
+
+  const sendHeartbeat = useCallback(async () => {
+    if (!enabled) return;
+    if (document.visibilityState !== 'visible') return;
+    const now = Date.now();
+    if (now - lastActivityRef.current > IDLE_TIMEOUT_MS) return;
+    if (now - lastFailedAtRef.current < RETRY_COOLDOWN_MS) return;
+
+    const { data, error } = await supabase.rpc('heartbeat');
+    if (error) {
+      lastFailedAtRef.current = Date.now();
+      const msg = String(error.message ?? '');
+      if (msg.includes('ACCESS_EXPIRED')) onAccessErrorRef.current?.('ACCESS_EXPIRED');
+      if (msg.includes('ACCESS_NOT_STARTED')) onAccessErrorRef.current?.('ACCESS_NOT_STARTED');
+      return;
+    }
+    if (data) {
+      const c = data as Candidate;
+      setActiveSeconds(c.active_seconds);
+      isPausedRef.current = false;
+      setIsPaused(false);
+      onUpdateRef.current?.(c);
+    }
+  }, [enabled]);
+
+  const pause = useCallback(async () => {
+    if (!enabled) return;
+    isPausedRef.current = true;
+    setIsPaused(true);
+    const { data } = await supabase.rpc('pause_timer');
+    if (data) {
+      const c = data as Candidate;
+      setActiveSeconds(c.active_seconds);
+      onUpdateRef.current?.(c);
+    }
+  }, [enabled]);
+
+  useEffect(() => {
+    if (!enabled) return;
+
+    // Immediate opening heartbeat
+    void sendHeartbeat();
+
+    const onActivity = () => {
+      const now = Date.now();
+      lastActivityRef.current = now;
+      if (isPausedRef.current && document.visibilityState === 'visible') {
+        if (now - lastFailedAtRef.current >= RETRY_COOLDOWN_MS) {
+          void sendHeartbeat();
+        }
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        void pause();
+      } else {
+        lastActivityRef.current = Date.now();
+        void sendHeartbeat();
+      }
+    };
+
+    const events = ['keydown', 'mousedown', 'mousemove', 'touchstart', 'scroll'] as const;
+    for (const ev of events) window.addEventListener(ev, onActivity, { passive: true });
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastActivityRef.current > IDLE_TIMEOUT_MS) {
+        if (!isPausedRef.current) void pause();
+      } else {
+        void sendHeartbeat();
+      }
+    }, HEARTBEAT_INTERVAL_MS);
+
+    // Local 1s visual tick while active and unpaused
+    const ticker = window.setInterval(() => {
+      if (!isPausedRef.current && document.visibilityState === 'visible') {
+        setActiveSeconds((s) => s + 1);
+      }
+    }, 1000);
+
+    return () => {
+      window.clearInterval(interval);
+      window.clearInterval(ticker);
+      for (const ev of events) window.removeEventListener(ev, onActivity);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [enabled, sendHeartbeat, pause]);
+
+  return { activeSeconds, isPaused, pause };
+}

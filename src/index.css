@@ -1,0 +1,65 @@
+@import "tailwindcss";
+@plugin "@tailwindcss/typography";
+
+@theme {
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+}
+
+.dark {
+  color-scheme: dark;
+  --color-surface: #111827;
+  --color-surface-raised: #1e293b;
+  --color-slate-50: #0b1120;
+  --color-slate-100: #111827;
+  --color-slate-200: #1f2937;
+  --color-slate-300: #334155;
+  --color-slate-400: #94a3b8;
+  --color-slate-500: #94a3b8;
+  --color-slate-600: #cbd5e1;
+  --color-slate-700: #e2e8f0;
+  --color-slate-800: #f1f5f9;
+  --color-indigo-50: #1e1b4b;
+  --color-indigo-100: #312e81;
+  --color-indigo-200: #4338ca;
+  --color-emerald-50: #052e16;
+  --color-emerald-100: #064e3b;
+  --color-emerald-200: #047857;
+  --color-rose-50: #4c0519;
+  --color-rose-100: #881337;
+  --color-rose-200: #be123c;
+  --color-amber-50: #451a03;
+  --color-amber-100: #78350f;
+  --color-amber-200: #b45309;
+  --color-sky-50: #082f49;
+  --color-sky-100: #0c4a6e;
+  --color-sky-200: #0369a1;
+}
+
+body {
+  background-color: var(--color-slate-50);
+  color: var(--color-slate-800);
+}
+
+.tiptap-editor .ProseMirror {
+  min-height: 180px;
+  outline: none;
+}
+
+.tiptap-editor .ProseMirror table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.75rem 0;
+}
+
+.tiptap-editor .ProseMirror td,
+.tiptap-editor .ProseMirror th {
+  border: 1px solid var(--color-slate-300);
+  padding: 0.375rem 0.5rem;
+  min-width: 72px;
+}
+
+.tiptap-editor .ProseMirror th {
+  background-color: var(--color-slate-100);
+  font-weight: 600;
+}

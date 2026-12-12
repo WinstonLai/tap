@@ -1,0 +1,426 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { saveAs } from 'file-saver';
+import { errorMessage, supabase } from '../../lib/supabase';
+import { useAuth } from '../../lib/auth';
+import type { Answer, AnswerKey, Assessment, Candidate, Mark, Question } from '../../lib/types';
+import { elapsedSeconds, formatDateTime, formatDuration } from '../../lib/format';
+import { computeAutoMarks, effectiveScore, sectionTotals } from '../../lib/marking';
+import { renderAnswerHtml } from '../../lib/answerHtml';
+import { renderSceneToPng } from '../../lib/diagramSnapshot';
+import { buildCandidateReportBlob } from '../../lib/exportDocx';
+import AdminHeader from './AdminHeader';
+import { Alert, Badge, Button, Markdown, Modal, Spinner } from '../../components/ui';
+
+export default function ReviewPage() {
+  const { candidateId } = useParams();
+  const { user } = useAuth();
+
+  const [candidate, setCandidate] = useState<Candidate | null>(null);
+  const [assessment, setAssessment] = useState<Assessment | null>(null);
+  const [questions, setQuestions] = useState<Question[]>([]);
+  const [answers, setAnswers] = useState<Record<string, Answer>>({});
+  const [keys, setKeys] = useState<Record<string, AnswerKey>>({});
+  const [marks, setMarks] = useState<Record<string, Mark>>({});
+  const [renderedDiagrams, setRenderedDiagrams] = useState<Record<string, string | null>>({});
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [savingQ, setSavingQ] = useState<string | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [includeRubric, setIncludeRubric] = useState(true);
+  const [includeModelAnswers, setIncludeModelAnswers] = useState(true);
+  const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    if (!candidateId) return;
+    let active = true;
+    (async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const { data: cand, error: cErr } = await supabase
+          .from('candidates')
+          .select('*')
+          .eq('id', candidateId)
+          .maybeSingle();
+        if (cErr || !cand) throw cErr ?? new Error('Candidate not found');
+        const c = cand as Candidate;
+
+        const [aRes, qRes, ansRes, kRes, mRes] = await Promise.all([
+          supabase.from('assessments').select('*').eq('id', c.assessment_id).maybeSingle(),
+          supabase.from('questions').select('*').eq('assessment_id', c.assessment_id).order('sort_order'),
+          supabase.from('answers').select('*').eq('candidate_id', c.id),
+          supabase.from('answer_key').select('*').eq('assessment_id', c.assessment_id),
+          supabase.from('marks').select('*').eq('candidate_id', c.id),
+        ]);
+        if (aRes.error || qRes.error || ansRes.error || kRes.error || mRes.error) {
+          throw aRes.error ?? qRes.error ?? ansRes.error ?? kRes.error ?? mRes.error;
+        }
+        if (!active) return;
+
+        const qList = (qRes.data ?? []) as Question[];
+        const ansMap = Object.fromEntries(((ansRes.data ?? []) as Answer[]).map((a) => [a.question_id, a]));
+        const keyMap = Object.fromEntries(((kRes.data ?? []) as AnswerKey[]).map((k) => [k.question_id, k]));
+        let markMap = Object.fromEntries(((mRes.data ?? []) as Mark[]).map((m) => [m.question_id, m]));
+
+        // Automatically compute keyword auto-scores when opening review if needed
+        const { changed, marks: computed } = computeAutoMarks(c.id, c.assessment_id, qList, keyMap, ansMap, markMap);
+        if (changed.length) {
+          await supabase.from('marks').upsert(changed, { onConflict: 'candidate_id,question_id' });
+          markMap = computed;
+        }
+
+        setCandidate(c);
+        setAssessment((aRes.data as Assessment | null) ?? null);
+        setQuestions(qList);
+        setAnswers(ansMap);
+        setKeys(keyMap);
+        setMarks(markMap);
+
+        // Safely re-render diagrams from diagram_scene (never trusting candidate diagram_png)
+        const diagEntries: Record<string, string | null> = {};
+        for (const q of qList) {
+          const scene = ansMap[q.id]?.diagram_scene;
+          if (scene?.elements?.length) {
+            try {
+              diagEntries[q.id] = await renderSceneToPng(scene);
+            } catch {
+              diagEntries[q.id] = null;
+            }
+          }
+        }
+        if (active) setRenderedDiagrams(diagEntries);
+      } catch (e) {
+        if (active) setError(await errorMessage(e));
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [candidateId]);
+
+  const totals = useMemo(() => sectionTotals(questions, marks), [questions, marks]);
+
+  const handleRecalculate = async () => {
+    if (!candidate) return;
+    const { changed, marks: next } = computeAutoMarks(
+      candidate.id,
+      candidate.assessment_id,
+      questions,
+      keys,
+      answers,
+      marks,
+    );
+    if (changed.length) {
+      const { error: upErr } = await supabase.from('marks').upsert(changed, { onConflict: 'candidate_id,question_id' });
+      if (upErr) {
+        setError(await errorMessage(upErr));
+        return;
+      }
+    }
+    setMarks(next);
+  };
+
+  const handleSaveMark = async (questionId: string, finalScoreRaw: string, comment: string) => {
+    if (!candidate) return;
+    setSavingQ(questionId);
+    const trimmed = finalScoreRaw.trim();
+    const finalScore = trimmed === '' ? null : Number(trimmed);
+    const prev = marks[questionId];
+    const row = {
+      candidate_id: candidate.id,
+      assessment_id: candidate.assessment_id,
+      question_id: questionId,
+      auto_score: prev?.auto_score ?? null,
+      rubric_hits: prev?.rubric_hits ?? null,
+      final_score: Number.isFinite(finalScore as number) ? finalScore : null,
+      reviewer_comment: comment.trim() || null,
+      reviewed_by: user?.id ?? null,
+      reviewed_at: new Date().toISOString(),
+    };
+    const { data, error: upErr } = await supabase
+      .from('marks')
+      .upsert(row, { onConflict: 'candidate_id,question_id' })
+      .select()
+      .single();
+    setSavingQ(null);
+    if (upErr) {
+      setError(await errorMessage(upErr));
+      return;
+    }
+    setMarks((m) => ({ ...m, [questionId]: data as Mark }));
+  };
+
+  const handleExportWord = async () => {
+    if (!candidate || !assessment) return;
+    setExporting(true);
+    try {
+      const blob = await buildCandidateReportBlob(assessment, candidate, questions, answers, marks, keys, {
+        includeRubric,
+        includeModelAnswers,
+        renderedDiagrams,
+      });
+      const safeName = (candidate.full_name || candidate.email).replace(/[^a-z0-9]+/gi, '_');
+      saveAs(blob, `Healthy365_Review_${safeName}.docx`);
+      setExportOpen(false);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen">
+        <AdminHeader />
+        <div className="mx-auto max-w-6xl p-8">
+          <Spinner label="Loading candidate submission & auto-scoring…" />
+        </div>
+      </div>
+    );
+  }
+
+  const elapsed = elapsedSeconds(candidate?.started_at, candidate?.submitted_at);
+
+  return (
+    <div className="min-h-screen">
+      <AdminHeader />
+      <main className="mx-auto max-w-7xl px-4 py-6">
+        <div className="mb-4">
+          <Link to="/admin" className="text-sm text-emerald-600 dark:text-emerald-400 hover:underline">
+            ← Back to Candidates
+          </Link>
+        </div>
+
+        {error && <div className="mb-4"><Alert tone="rose">{error}</Alert></div>}
+
+        {candidate && assessment && (
+          <>
+            <div className="mb-6 flex flex-wrap items-start justify-between gap-4 rounded-xl border border-slate-200 bg-surface p-5 shadow-sm">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-xl font-bold text-slate-800">{candidate.full_name || candidate.email}</h1>
+                  <Badge tone={candidate.status === 'submitted' ? 'emerald' : 'sky'}>{candidate.status}</Badge>
+                  <Badge tone="indigo">{assessment.cycle_name}</Badge>
+                </div>
+                <p className="mt-1 text-sm text-slate-600">
+                  {candidate.email} · Variation: <strong>{assessment.title}</strong>
+                </p>
+                <div className="mt-3 flex flex-wrap gap-4 text-xs text-slate-500">
+                  <span>Active time: <strong className="font-mono text-slate-700">{formatDuration(candidate.active_seconds)}</strong></span>
+                  <span title="Server-stamped wall clock from when candidate first opened the assessment to submission">
+                    Elapsed: <strong className="font-mono text-slate-700">{elapsed !== null ? formatDuration(elapsed) : '—'}</strong>
+                  </span>
+                  <span>Submitted: <strong className="text-slate-700">{formatDateTime(candidate.submitted_at)}</strong></span>
+                </div>
+              </div>
+
+              <div className="flex flex-col items-end gap-2">
+                <div className="text-right">
+                  <p className="text-xs uppercase text-slate-500">Total Score</p>
+                  <p className="font-mono text-2xl font-bold text-emerald-700 dark:text-emerald-300">
+                    {totals.total} / {totals.max}
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <Button variant="secondary" size="sm" onClick={handleRecalculate}>
+                    Recalculate auto-scores
+                  </Button>
+                  <Button size="sm" onClick={() => setExportOpen(true)}>
+                    Export to Word
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-6">
+              {questions.map((q) => {
+                const ans = answers[q.id];
+                const key = keys[q.id];
+                const mark = marks[q.id];
+                const eff = effectiveScore(mark);
+                const renderedHtml = renderAnswerHtml(ans?.rich_text_json);
+                const diagImg = renderedDiagrams[q.id];
+
+                return (
+                  <section key={q.id} className="rounded-xl border border-slate-200 bg-surface p-6 shadow-sm">
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                      <div>
+                        <span className="text-xs font-medium text-slate-500">{q.section_title}</span>
+                        <h2 className="text-lg font-semibold text-slate-800">
+                          {q.id}. {q.title}
+                        </h2>
+                      </div>
+                      <div className="flex items-center gap-2 font-mono text-sm">
+                        <Badge tone="slate">Auto: {mark?.auto_score ?? '—'}</Badge>
+                        <Badge tone="emerald">Effective: {eff} / {q.max_score}</Badge>
+                      </div>
+                    </div>
+
+                    <details className="mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
+                      <summary className="cursor-pointer font-medium text-slate-700">Question prompt</summary>
+                      <div className="mt-2">
+                        <Markdown md={q.prompt_md} />
+                      </div>
+                    </details>
+
+                    <div className="grid gap-6 lg:grid-cols-2">
+                      {/* Candidate answer */}
+                      <div className="space-y-3">
+                        <h3 className="text-xs font-semibold uppercase text-slate-500">Candidate Answer</h3>
+                        {ans?.code?.trim() && (
+                          <div>
+                            <Badge tone="sky">{ans.code_language.toUpperCase()}</Badge>
+                            <pre className="mt-1.5 max-h-96 overflow-auto rounded-lg bg-slate-900 p-3 text-xs text-slate-100">
+                              <code>{ans.code}</code>
+                            </pre>
+                          </div>
+                        )}
+                        {diagImg && (
+                          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white p-2">
+                            <img src={diagImg} alt={`${q.id} diagram`} className="max-h-96 w-full object-contain" />
+                          </div>
+                        )}
+                        {renderedHtml ? (
+                          <div
+                            className="prose prose-sm max-w-none rounded-lg border border-slate-200 bg-slate-50 p-3.5 dark:prose-invert"
+                            dangerouslySetInnerHTML={{ __html: renderedHtml }}
+                          />
+                        ) : (
+                          !ans?.code?.trim() && !diagImg && (
+                            <p className="italic text-sm text-slate-400">No answer submitted.</p>
+                          )
+                        )}
+                      </div>
+
+                      {/* Model answer + Rubric + Reviewer Override */}
+                      <div className="space-y-4">
+                        <div>
+                          <h3 className="mb-1.5 text-xs font-semibold uppercase text-slate-500">Model Answer</h3>
+                          <div className="max-h-80 overflow-y-auto rounded-lg border border-emerald-200 bg-emerald-50/40 p-3.5">
+                            <Markdown md={key?.model_answer_md ?? '*No model answer configured.*'} />
+                          </div>
+                        </div>
+
+                        {mark?.rubric_hits && mark.rubric_hits.length > 0 && (
+                          <div>
+                            <h3 className="mb-1.5 text-xs font-semibold uppercase text-slate-500">Keyword Rubric Checks</h3>
+                            <ul className="space-y-1 text-xs">
+                              {mark.rubric_hits.map((h) => (
+                                <li key={h.id} className="flex items-center justify-between gap-2 rounded bg-slate-50 px-2.5 py-1.5">
+                                  <span>
+                                    <span className={h.matched ? 'mr-1.5 font-bold text-emerald-600' : 'mr-1.5 font-bold text-rose-500'}>
+                                      {h.matched ? '✓' : '✗'}
+                                    </span>
+                                    {h.label}
+                                  </span>
+                                  <span className="font-mono text-slate-500">
+                                    {h.matched ? h.points : 0}/{h.points}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        <ReviewerOverrideForm
+                          maxScore={Number(q.max_score)}
+                          initialFinalScore={mark?.final_score ?? null}
+                          initialComment={mark?.reviewer_comment ?? ''}
+                          saving={savingQ === q.id}
+                          onSave={(scoreStr, comment) => handleSaveMark(q.id, scoreStr, comment)}
+                        />
+                      </div>
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </main>
+
+      <Modal open={exportOpen} title="Export Candidate Word Report" onClose={() => setExportOpen(false)}>
+        <div className="space-y-3 text-sm">
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={includeRubric} onChange={(e) => setIncludeRubric(e.target.checked)} />
+            Include keyword rubric check results
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={includeModelAnswers}
+              onChange={(e) => setIncludeModelAnswers(e.target.checked)}
+            />
+            Include model answers
+          </label>
+          <div className="flex justify-end gap-2 pt-3">
+            <Button variant="secondary" onClick={() => setExportOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleExportWord} disabled={exporting}>
+              {exporting ? 'Generating .docx…' : 'Download .docx'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+}
+
+function ReviewerOverrideForm({
+  maxScore,
+  initialFinalScore,
+  initialComment,
+  saving,
+  onSave,
+}: {
+  maxScore: number;
+  initialFinalScore: number | null;
+  initialComment: string;
+  saving: boolean;
+  onSave: (scoreStr: string, comment: string) => void;
+}) {
+  const [scoreStr, setScoreStr] = useState(initialFinalScore === null ? '' : String(initialFinalScore));
+  const [comment, setComment] = useState(initialComment);
+
+  useEffect(() => {
+    setScoreStr(initialFinalScore === null ? '' : String(initialFinalScore));
+    setComment(initialComment);
+  }, [initialFinalScore, initialComment]);
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="w-36">
+          <label className="block text-xs font-medium text-slate-600">Final score override</label>
+          <input
+            type="number"
+            step="0.5"
+            min="0"
+            max={maxScore}
+            placeholder="Auto"
+            value={scoreStr}
+            onChange={(e) => setScoreStr(e.target.value)}
+            className="mt-1 w-full rounded-lg border border-slate-300 bg-surface px-2.5 py-1.5 text-sm text-slate-800"
+          />
+        </div>
+        <div className="min-w-[200px] flex-1">
+          <label className="block text-xs font-medium text-slate-600">Reviewer comment</label>
+          <input
+            type="text"
+            value={comment}
+            onChange={(e) => setComment(e.target.value)}
+            placeholder="Notes for hiring panel…"
+            className="mt-1 w-full rounded-lg border border-slate-300 bg-surface px-2.5 py-1.5 text-sm text-slate-800"
+          />
+        </div>
+        <Button size="sm" onClick={() => onSave(scoreStr, comment)} disabled={saving}>
+          {saving ? 'Saving…' : 'Save mark'}
+        </Button>
+      </div>
+    </div>
+  );
+}

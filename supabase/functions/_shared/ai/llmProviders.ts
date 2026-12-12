@@ -1,0 +1,141 @@
+// Provider-agnostic LLM client (Gemini default, OpenAI, Anthropic) using standard Web fetch.
+// Works identically in Supabase Deno Edge Functions and Node 24 CLI scripts.
+
+import type { AiProviderName } from './healthy365Domain.ts';
+
+export interface LlmConfig {
+  provider: AiProviderName;
+  apiKey: string;
+  model?: string;
+  temperature?: number;
+}
+
+export interface LlmCompletionResult {
+  provider: AiProviderName;
+  model: string;
+  rawText: string;
+}
+
+export const DEFAULT_MODELS: Record<AiProviderName, string> = {
+  gemini: 'gemini-2.5-flash',
+  openai: 'gpt-4.1-mini',
+  anthropic: 'claude-sonnet-4-20250514',
+};
+
+/** Extracts a JSON object from raw LLM output (handles fenced ```json blocks or bare JSON). */
+export function extractJsonObject<T = unknown>(rawText: string): T {
+  const trimmed = rawText.trim();
+  // Strip optional markdown code fences
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
+  try {
+    return JSON.parse(candidate) as T;
+  } catch {
+    // Fallback: locate outermost { ... }
+    const start = candidate.indexOf('{');
+    const end = candidate.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(candidate.slice(start, end + 1)) as T;
+    }
+    throw new Error('LLM response did not contain valid JSON.');
+  }
+}
+
+export async function callLlmJson(
+  config: LlmConfig,
+  systemPrompt: string,
+  userPrompt: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<LlmCompletionResult> {
+  const model = config.model || DEFAULT_MODELS[config.provider];
+  const temperature = config.temperature ?? 0.5;
+
+  if (!config.apiKey) {
+    throw new Error(`Missing API key for provider "${config.provider}".`);
+  }
+
+  if (config.provider === 'gemini') {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
+    const res = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        generationConfig: {
+          temperature,
+          responseMimeType: 'application/json',
+        },
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Gemini API error (${res.status}): ${errText.slice(0, 400)}`);
+    }
+    const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const rawText = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+    if (!rawText) throw new Error('Gemini returned an empty response.');
+    return { provider: 'gemini', model, rawText };
+  }
+
+  if (config.provider === 'openai') {
+    const res = await fetchImpl('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`OpenAI API error (${res.status}): ${errText.slice(0, 400)}`);
+    }
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const rawText = data.choices?.[0]?.message?.content ?? '';
+    if (!rawText) throw new Error('OpenAI returned an empty response.');
+    return { provider: 'openai', model, rawText };
+  }
+
+  if (config.provider === 'anthropic') {
+    const res = await fetchImpl('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': config.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 16000,
+        temperature,
+        system: systemPrompt,
+        messages: [{ role: 'user', content: userPrompt }],
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Anthropic API error (${res.status}): ${errText.slice(0, 400)}`);
+    }
+    const data = (await res.json()) as {
+      content?: Array<{ type?: string; text?: string }>;
+    };
+    const rawText = data.content?.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('') ?? '';
+    if (!rawText) throw new Error('Anthropic returned an empty response.');
+    return { provider: 'anthropic', model, rawText };
+  }
+
+  throw new Error(`Unsupported AI provider: ${String(config.provider)}`);
+}
