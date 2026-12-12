@@ -17,27 +17,40 @@ export interface LlmCompletionResult {
 }
 
 export const DEFAULT_MODELS: Record<AiProviderName, string> = {
-  gemini: 'gemini-3.5-flash-lite',
+  gemini: 'gemini-3.6-flash',
   openai: 'gpt-4.1-mini',
   anthropic: 'claude-sonnet-4-20250514',
 };
 
-/** Extracts a JSON object from raw LLM output (handles fenced ```json blocks or bare JSON). */
+export const GEMINI_FALLBACK_MODELS = ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'] as const;
+
+/** Extracts a JSON object from raw LLM output (handles bare JSON, outer ```json fences, or embedded code blocks). */
 export function extractJsonObject<T = unknown>(rawText: string): T {
   const trimmed = rawText.trim();
-  // Strip optional markdown code fences
-  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  // 1. Parse bare JSON first so markdown code fences INSIDE string values (e.g. ```sql ... ```) are never misread.
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    // Continue to fence stripping / fallback extraction
+  }
+
+  // 2. Strip outer markdown code fence only when the entire response is wrapped in one.
+  const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*)\s*```$/i);
   const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
   try {
     return JSON.parse(candidate) as T;
   } catch {
-    // Fallback: locate outermost { ... }
+    // 3. Fallback: locate outermost { ... }
     const start = candidate.indexOf('{');
     const end = candidate.lastIndexOf('}');
     if (start >= 0 && end > start) {
-      return JSON.parse(candidate.slice(start, end + 1)) as T;
+      try {
+        return JSON.parse(candidate.slice(start, end + 1)) as T;
+      } catch {
+        // Fall through to descriptive error
+      }
     }
-    throw new Error('LLM response did not contain valid JSON.');
+    throw new Error(`LLM response did not contain valid JSON (length=${trimmed.length}).`);
   }
 }
 
@@ -55,34 +68,56 @@ export async function callLlmJson(
   }
 
   if (config.provider === 'gemini') {
-    const geminiModel = model.replace(/^models\//, '');
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
-    const res = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-        generationConfig: {
-          temperature,
-          responseMimeType: 'application/json',
-        },
-      }),
-    });
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Gemini API error (${res.status}): ${errText.slice(0, 400)}`);
+    const requestedModel = model.replace(/^models\//, '');
+    const modelsToTry =
+      !config.model || requestedModel === DEFAULT_MODELS.gemini
+        ? [requestedModel, ...GEMINI_FALLBACK_MODELS.filter((m) => m !== requestedModel)]
+        : [requestedModel];
+
+    let lastError = 'Gemini request failed.';
+    for (const geminiModel of modelsToTry) {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
+      const res = await fetchImpl(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          generationConfig: {
+            temperature,
+            maxOutputTokens: 32768,
+            responseMimeType: 'application/json',
+          },
+        }),
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        lastError = `Gemini API error (${res.status}): ${errText.slice(0, 400)}`;
+        // On transient capacity/rate-limit spikes, try the next fallback model immediately.
+        if ((res.status === 503 || res.status === 429) && modelsToTry.length > 1) {
+          continue;
+        }
+        throw new Error(lastError);
+      }
+      const data = (await res.json()) as {
+        candidates?: Array<{
+          finishReason?: string;
+          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+        }>;
+      };
+      const candidate = data.candidates?.[0];
+      const rawText =
+        candidate?.content?.parts
+          ?.filter((p) => !p.thought)
+          .map((p) => p.text ?? '')
+          .join('') ?? '';
+      if (!rawText) throw new Error('Gemini returned an empty response.');
+      if (candidate?.finishReason === 'MAX_TOKENS') {
+        throw new Error(`Gemini (${geminiModel}) hit MAX_TOKENS before completing the JSON response. Try fewer questions or retry.`);
+      }
+      return { provider: 'gemini', model: geminiModel, rawText };
     }
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
-    };
-    const rawText =
-      data.candidates?.[0]?.content?.parts
-        ?.filter((p) => !p.thought)
-        .map((p) => p.text ?? '')
-        .join('') ?? '';
-    if (!rawText) throw new Error('Gemini returned an empty response.');
-    return { provider: 'gemini', model: geminiModel, rawText };
+    throw new Error(lastError);
   }
 
   if (config.provider === 'openai') {

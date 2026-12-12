@@ -97,12 +97,25 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
 
   it('formats requests and extracts JSON across Gemini, OpenAI, and Anthropic providers', async () => {
     expect(extractJsonObject<{ ok: boolean }>('```json\n{"ok":true}\n```')).toEqual({ ok: true });
+    // Embedded markdown code fences inside valid JSON string values (e.g. SQL answers) must not break extraction
+    const jsonWithEmbeddedCodeFence = JSON.stringify({
+      questions: [{ id: 'C1', model_answer_md: 'Use SQL:\n```sql\nSELECT user_id FROM daily_steps;\n```' }],
+    });
+    expect(extractJsonObject<{ questions: Array<{ id: string }> }>(jsonWithEmbeddedCodeFence).questions[0].id).toBe('C1');
+    expect(
+      extractJsonObject<{ questions: Array<{ id: string }> }>(`\`\`\`json\n${jsonWithEmbeddedCodeFence}\n\`\`\``)
+        .questions[0].id,
+    ).toBe('C1');
 
     const seenUrls: string[] = [];
     const mockFetch = async (url: string | URL | Request): Promise<Response> => {
       const s = String(url);
       seenUrls.push(s);
       if (s.includes('generativelanguage.googleapis.com')) {
+        // Simulate 503 overload on the primary Gemini model to verify automatic fallback
+        if (s.includes('gemini-3.6-flash') && seenUrls.length === 1) {
+          return new Response('{"error":{"code":503,"status":"UNAVAILABLE"}}', { status: 503 });
+        }
         return new Response(
           JSON.stringify({
             candidates: [
@@ -126,17 +139,17 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
 
     const g = await callLlmJson({ provider: 'gemini', apiKey: 'k' }, 'sys', 'usr', mockFetch as typeof fetch);
     const gPrefixed = await callLlmJson(
-      { provider: 'gemini', apiKey: 'k', model: 'models/gemini-3.5-flash-lite' },
+      { provider: 'gemini', apiKey: 'k', model: 'models/gemini-3.6-flash' },
       'sys',
       'usr',
       mockFetch as typeof fetch,
     );
     const o = await callLlmJson({ provider: 'openai', apiKey: 'k' }, 'sys', 'usr', mockFetch as typeof fetch);
     const a = await callLlmJson({ provider: 'anthropic', apiKey: 'k' }, 'sys', 'usr', mockFetch as typeof fetch);
-    expect(DEFAULT_MODELS.gemini).toBe('gemini-3.5-flash-lite');
-    expect(g.model).toBe('gemini-3.5-flash-lite');
-    expect(gPrefixed.model).toBe('gemini-3.5-flash-lite');
-    expect(seenUrls[1]).toContain('/models/gemini-3.5-flash-lite:generateContent');
+    expect(DEFAULT_MODELS.gemini).toBe('gemini-3.6-flash');
+    expect(g.model).toBe('gemini-3.8-flash'); // fell back after 503 on gemini-3.6-flash
+    expect(gPrefixed.model).toBe('gemini-3.6-flash');
+    expect(seenUrls[2]).toContain('/models/gemini-3.6-flash:generateContent');
     expect(extractJsonObject(g.rawText)).toEqual({ p: 'gemini' });
     expect(extractJsonObject(o.rawText)).toEqual({ p: 'openai' });
     expect(extractJsonObject(a.rawText)).toEqual({ p: 'anthropic' });
