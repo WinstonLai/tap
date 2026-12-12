@@ -31,25 +31,12 @@ async function deflateRaw(data: Uint8Array): Promise<{ compressed: Uint8Array; m
     return { compressed: data, method: 0 }; // STORE
   }
   try {
+    // Pipe through CompressionStream so readable and writable drain concurrently
+    // (awaiting writer.write() before reading deadlocks in Deno Edge Runtime on >16 KB buffers).
     const cs = new CompressionStream('deflate-raw');
-    const writer = cs.writable.getWriter();
-    await writer.write(new Uint8Array(data));
-    await writer.close();
-    const chunks: Uint8Array[] = [];
-    const reader = cs.readable.getReader();
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) chunks.push(value);
-    }
-    const total = chunks.reduce((s, c) => s + c.length, 0);
-    if (total >= data.length) return { compressed: data, method: 0 };
-    const out = new Uint8Array(total);
-    let offset = 0;
-    for (const c of chunks) {
-      out.set(c, offset);
-      offset += c.length;
-    }
+    const stream = new Blob([new Uint8Array(data)]).stream().pipeThrough(cs);
+    const out = new Uint8Array(await new Response(stream).arrayBuffer());
+    if (out.length === 0 || out.length >= data.length) return { compressed: data, method: 0 };
     return { compressed: out, method: 8 }; // DEFLATE
   } catch {
     return { compressed: data, method: 0 };

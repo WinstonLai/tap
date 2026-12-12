@@ -159,6 +159,7 @@ export async function callLlmJson(
             maxOutputTokens: 32768,
             responseMimeType: 'application/json',
             ...(config.jsonSchema ? { responseJsonSchema: config.jsonSchema } : {}),
+            ...(/^gemini-3/i.test(geminiModel) ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
           },
         }),
       });

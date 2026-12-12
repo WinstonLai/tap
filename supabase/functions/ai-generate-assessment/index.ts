@@ -127,6 +127,7 @@ Deno.serve(async (req) => {
 
         const resolved = resolveProvider(body.provider ? String(body.provider) : undefined);
         const model = body.model ? String(body.model).trim() : resolved.model;
+        const startedAt = Date.now();
 
         // Stage 1: LLM Structured Generation
         const prompt = buildVariationPrompt({
@@ -143,30 +144,36 @@ Deno.serve(async (req) => {
           SYSTEM_PROMPT,
           prompt,
         );
+        console.log(`[ai-generate] stage1 model=${llmRes.model} chars=${llmRes.rawText.length} ms=${Date.now() - startedAt}`);
         let payload = normalizeGeneratedPayload(
           extractJsonObject<GeneratedAssessmentPayload>(llmRes.rawText),
           modules,
         );
 
-        // Stage 2: Validation & optional 1-shot targeted repair pass
+        // Stage 2: Validation & optional 1-shot targeted repair pass (skip if time budget is tight to avoid 150s Edge Function timeout)
         let validation = validateGeneratedAssessment(payload);
-        if (!validation.valid) {
-          const repairRes = await callLlmJson(
-            {
-              provider: resolved.provider,
-              apiKey: resolved.apiKey,
-              model,
-              temperature: 0.2,
-              jsonSchema: ASSESSMENT_JSON_SCHEMA,
-            },
-            SYSTEM_PROMPT,
-            buildRepairPrompt(payload, validation.errors),
-          );
-          payload = normalizeGeneratedPayload(
-            extractJsonObject<GeneratedAssessmentPayload>(repairRes.rawText),
-            modules,
-          );
-          validation = validateGeneratedAssessment(payload);
+        if (!validation.valid && Date.now() - startedAt < 55_000) {
+          try {
+            const repairRes = await callLlmJson(
+              {
+                provider: resolved.provider,
+                apiKey: resolved.apiKey,
+                model: llmRes.model,
+                temperature: 0.2,
+                jsonSchema: ASSESSMENT_JSON_SCHEMA,
+              },
+              SYSTEM_PROMPT,
+              buildRepairPrompt(payload, validation.errors),
+            );
+            payload = normalizeGeneratedPayload(
+              extractJsonObject<GeneratedAssessmentPayload>(repairRes.rawText),
+              modules,
+            );
+            validation = validateGeneratedAssessment(payload);
+            console.log(`[ai-generate] stage2 repaired valid=${validation.valid} ms=${Date.now() - startedAt}`);
+          } catch (repairErr) {
+            console.warn(`[ai-generate] stage2 repair skipped after error: ${repairErr instanceof Error ? repairErr.message : String(repairErr)}`);
+          }
         }
 
         // Stage 3: Deterministic Healthy 365 Synthetic CSV & ZIP Generation
@@ -174,6 +181,7 @@ Deno.serve(async (req) => {
         const zipBytes = await buildZip(
           synthesized.files.map((f) => ({ filename: f.filename, content: f.content })),
         );
+        console.log(`[ai-generate] stage3 zipBytes=${zipBytes.length} ms=${Date.now() - startedAt}`);
 
         const uniqueSuffix = `${seed}-${Date.now().toString(36).slice(-4)}`;
         const slug = `${slugify(`${cycleName}-${variationTheme}`).slice(0, 46)}-${uniqueSuffix}`;

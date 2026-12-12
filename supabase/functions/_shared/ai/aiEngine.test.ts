@@ -86,14 +86,16 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
   });
 
   it('packages synthesized files into a standard ZIP archive readable by JSZip', async () => {
+    const largeCsv = `user_id,age,planning_area\n${'H365-0001,28,Tampines\nH365-0002,34,Jurong West\n'.repeat(5000)}`;
     const zipBytes = await buildZip([
-      { filename: 'users.csv', content: 'user_id,age\nH365-0001,28\nH365-0002,34\n'.repeat(20) },
+      { filename: 'users.csv', content: largeCsv },
       { filename: 'DATA_DICTIONARY.md', content: '# Healthy 365 Data Dictionary\n' },
     ]);
+    expect(zipBytes.length).toBeLessThan(largeCsv.length / 10);
     const loaded = await JSZip.loadAsync(zipBytes);
     expect(Object.keys(loaded.files).sort()).toEqual(['DATA_DICTIONARY.md', 'users.csv']);
     const usersCsv = await loaded.file('users.csv')!.async('string');
-    expect(usersCsv).toContain('H365-0001,28');
+    expect(usersCsv).toBe(largeCsv);
   });
 
   it('formats requests and extracts JSON across Gemini, OpenAI, and Anthropic providers', async () => {
