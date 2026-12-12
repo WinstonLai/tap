@@ -281,6 +281,8 @@ export default function AssessmentsPage() {
         maxWidth="max-w-2xl"
       >
         <form onSubmit={handleGenerate} className="space-y-4">
+          {error && <Alert tone="rose">{error}</Alert>}
+
           {aiStatus && aiStatus.configuredProviders.length === 0 && (
             <Alert tone="amber">
               No AI provider API key detected in Supabase Edge Function secrets yet. Set{' '}

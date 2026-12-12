@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { errorMessage, supabase } from './supabase';
 import type { Candidate } from './types';
@@ -24,42 +24,69 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const resolveRole = useCallback(async (sess: Session | null) => {
-    setError(null);
-    if (!sess?.user) {
-      setRole('none');
-      setCandidate(null);
-      return;
-    }
-    setRole('loading');
-    try {
-      const uid = sess.user.id;
-      const [{ data: adminRow, error: aErr }, { data: candRow, error: cErr }] = await Promise.all([
-        supabase.from('admins').select('user_id').eq('user_id', uid).maybeSingle(),
-        supabase.from('candidates').select('*').eq('id', uid).maybeSingle(),
-      ]);
-      if (aErr || cErr) {
-        setError(await errorMessage(aErr ?? cErr));
-        setRole('error');
+  // Track the currently resolved user & role so tab-focus token refreshes / duplicate SIGNED_IN
+  // events from Supabase do not flip role back to 'loading' and unmount active pages/modals.
+  const roleRef = useRef<Role>('loading');
+  const resolvedUserIdRef = useRef<string | null>(null);
+  const resolveSeqRef = useRef(0);
+
+  const updateRole = useCallback((nextRole: Role, uid: string | null) => {
+    roleRef.current = nextRole;
+    resolvedUserIdRef.current = nextRole === 'admin' || nextRole === 'candidate' ? uid : null;
+    setRole(nextRole);
+  }, []);
+
+  const resolveRole = useCallback(
+    async (sess: Session | null, options?: { force?: boolean }) => {
+      const seq = ++resolveSeqRef.current;
+      setError(null);
+      if (!sess?.user) {
+        updateRole('none', null);
         setCandidate(null);
         return;
       }
-      if (adminRow) {
-        setRole('admin');
-        setCandidate(null);
-      } else if (candRow) {
-        setRole('candidate');
-        setCandidate(candRow as Candidate);
-      } else {
-        setRole('none');
+
+      const uid = sess.user.id;
+      const alreadyResolvedSameUser =
+        !options?.force &&
+        resolvedUserIdRef.current === uid &&
+        (roleRef.current === 'admin' || roleRef.current === 'candidate');
+      if (alreadyResolvedSameUser) {
+        return;
+      }
+
+      updateRole('loading', null);
+      try {
+        const [{ data: adminRow, error: aErr }, { data: candRow, error: cErr }] = await Promise.all([
+          supabase.from('admins').select('user_id').eq('user_id', uid).maybeSingle(),
+          supabase.from('candidates').select('*').eq('id', uid).maybeSingle(),
+        ]);
+        if (seq !== resolveSeqRef.current) return;
+        if (aErr || cErr) {
+          setError(await errorMessage(aErr ?? cErr));
+          updateRole('error', null);
+          setCandidate(null);
+          return;
+        }
+        if (adminRow) {
+          updateRole('admin', uid);
+          setCandidate(null);
+        } else if (candRow) {
+          updateRole('candidate', uid);
+          setCandidate(candRow as Candidate);
+        } else {
+          updateRole('none', null);
+          setCandidate(null);
+        }
+      } catch (e) {
+        if (seq !== resolveSeqRef.current) return;
+        setError(await errorMessage(e));
+        updateRole('error', null);
         setCandidate(null);
       }
-    } catch (e) {
-      setError(await errorMessage(e));
-      setRole('error');
-      setCandidate(null);
-    }
-  }, []);
+    },
+    [updateRole],
+  );
 
   useEffect(() => {
     let active = true;
@@ -81,7 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshRole = useCallback(async () => {
     const { data } = await supabase.auth.getSession();
     setSession(data.session);
-    await resolveRole(data.session);
+    await resolveRole(data.session, { force: true });
   }, [resolveRole]);
 
   const refreshCandidate = useCallback(async (): Promise<Candidate | null> => {
@@ -95,9 +122,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     await supabase.auth.signOut();
     setSession(null);
-    setRole('none');
+    updateRole('none', null);
     setCandidate(null);
-  }, []);
+  }, [updateRole]);
 
   return (
     <AuthContext.Provider
