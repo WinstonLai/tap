@@ -3,7 +3,7 @@ import { sql } from '@codemirror/lang-sql';
 import { python } from '@codemirror/lang-python';
 import { EditorView } from '@codemirror/view';
 import type { CodeLanguage } from '../lib/types';
-import { getTheme } from '../lib/theme';
+import { useTheme } from '../lib/theme';
 
 export interface CodeEditorProps {
   value: string;
@@ -20,7 +20,7 @@ export default function CodeEditor({
   onChange,
   onLanguageChange,
 }: CodeEditorProps) {
-  const theme = getTheme();
+  const theme = useTheme();
 
   return (
     <div className="overflow-hidden rounded-lg border border-slate-300 bg-surface">
@@ -35,7 +35,7 @@ export default function CodeEditor({
               onClick={() => onLanguageChange(lang)}
               className={`rounded px-2.5 py-1 text-xs font-medium transition ${
                 language === lang
-                  ? 'bg-emerald-600 text-white'
+                  ? 'bg-emerald-700 text-white'
                   : 'text-slate-600 hover:bg-slate-200'
               }`}
             >

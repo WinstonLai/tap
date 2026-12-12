@@ -273,7 +273,7 @@ export default function ReviewPage() {
                         {ans?.code?.trim() && (
                           <div>
                             <Badge tone="sky">{ans.code_language.toUpperCase()}</Badge>
-                            <pre className="mt-1.5 max-h-96 overflow-auto rounded-lg bg-slate-900 p-3 text-xs text-slate-100">
+                            <pre className="mt-1.5 max-h-96 overflow-auto rounded-lg bg-code-bg p-3 text-xs text-code-fg">
                               <code>{ans.code}</code>
                             </pre>
                           </div>
@@ -285,7 +285,7 @@ export default function ReviewPage() {
                         )}
                         {renderedHtml ? (
                           <div
-                            className="prose prose-sm max-w-none rounded-lg border border-slate-200 bg-slate-50 p-3.5 dark:prose-invert"
+                            className="prose prose-sm max-w-none prose-slate rounded-lg border border-slate-200 bg-slate-50 p-3.5 dark:prose-invert prose-pre:bg-code-bg prose-pre:text-code-fg"
                             dangerouslySetInnerHTML={{ __html: renderedHtml }}
                           />
                         ) : (

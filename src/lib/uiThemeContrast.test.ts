@@ -176,9 +176,13 @@ describe('UI theme isolation and WCAG AA contrast checks', () => {
       'dark:text-amber-300',
       'dark:text-sky-300',
       'dark:prose-invert',
+      'prose-pre:bg-code-bg',
+      'prose-pre:text-code-fg',
     ]);
     expect(generated).toContain(':where(.dark');
     expect(generated).not.toContain('prefers-color-scheme');
+    expect(generated).toContain('var(--color-code-bg)');
+    expect(generated).toContain('var(--color-code-fg)');
   });
 
   it('meets WCAG 2.1 AA contrast (>= 4.5:1) for all rendered Button, Badge, and Alert variants in light and dark themes', () => {
@@ -230,6 +234,7 @@ describe('UI theme isolation and WCAG AA contrast checks', () => {
       ['emerald-700', 'surface'],
       ['rose-700', 'surface'],
       ['amber-800', 'surface'],
+      ['code-fg', 'code-bg'],
     ];
     for (const [fg, bg] of lightPairs) {
       const ratio = contrastRatio(light[fg], light[bg]);
@@ -245,22 +250,35 @@ describe('UI theme isolation and WCAG AA contrast checks', () => {
       ['emerald-400', 'surface'],
       ['rose-400', 'surface'],
       ['amber-300', 'surface'],
+      ['code-fg', 'code-bg'],
     ];
     for (const [fg, bg] of darkPairs) {
       const ratio = contrastRatio(dark[fg], dark[bg]);
       expect(ratio, `Dark ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
     }
+
+    // Markdown component must use semantic code-bg/code-fg (never remapped text-slate-100)
+    const uiSrc = readFileSync(resolve('src/components/ui.tsx'), 'utf8');
+    expect(uiSrc).toContain('prose-pre:bg-code-bg');
+    expect(uiSrc).toContain('prose-pre:text-code-fg');
+    expect(uiSrc).not.toContain('prose-pre:text-slate-100');
   });
 
-  it('prevents contrast regressions across src/ (no remapped dark:text-*-100/200 or unpaired low-contrast 600 hues)', () => {
+  it('prevents contrast regressions across src/ (no remapped dark text, invisible code blocks, or sub-AA badges/buttons)', () => {
     const files = collectSourceFiles(resolve('src'));
     const remappedDarkText = /\bdark:text-(?:emerald|amber|rose|indigo|sky)-[12]00\b/;
     const lowContrastHueText = /\btext-(?:emerald|amber|rose|indigo|sky)-600\b/;
+    const remappedLightSlateText = /\b(?:prose-pre:)?text-slate-[123]00\b/;
+    const lowContrastSlate400 = /\btext-slate-400\b/;
+    const subAaWhiteOnEmeraldOrRose600 = /bg-(?:emerald|rose)-600[^\n"']*text-white|text-white[^\n"']*bg-(?:emerald|rose)-600/;
 
     for (const file of files) {
       const src = readFileSync(file, 'utf8');
       expect(remappedDarkText.test(src), `${file} uses a remapped dark border shade as dark text`).toBe(false);
       expect(lowContrastHueText.test(src), `${file} uses low-contrast -600 hue text (use -700/-800 with dark: variant)`).toBe(false);
+      expect(remappedLightSlateText.test(src), `${file} uses text-slate-100/200/300 which inverts to dark-on-dark in .dark (use text-code-fg or text-white)`).toBe(false);
+      expect(lowContrastSlate400.test(src), `${file} uses text-slate-400 (2.5:1 in light mode — use text-slate-500)`).toBe(false);
+      expect(subAaWhiteOnEmeraldOrRose600.test(src), `${file} uses white text on emerald-600/rose-600 (<4.5:1 — use -700)`).toBe(false);
     }
   });
 

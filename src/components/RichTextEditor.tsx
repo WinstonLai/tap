@@ -33,7 +33,7 @@ export default function RichTextEditor({ value, disabled, onChange }: RichTextEd
   const btn = (active: boolean) =>
     `rounded px-2 py-1 text-xs font-medium ${
       active
-        ? 'bg-emerald-600 text-white'
+        ? 'bg-emerald-700 text-white'
         : 'text-slate-600 hover:bg-slate-100 hover:text-slate-800'
     }`;
 
@@ -69,7 +69,7 @@ export default function RichTextEditor({ value, disabled, onChange }: RichTextEd
           + Table
         </button>
       </div>
-      <div className="prose prose-sm max-w-none p-3.5 dark:prose-invert">
+      <div className="prose prose-sm max-w-none prose-slate p-3.5 dark:prose-invert prose-pre:bg-code-bg prose-pre:text-code-fg">
         <EditorContent editor={editor} />
       </div>
     </div>

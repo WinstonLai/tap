@@ -5,12 +5,16 @@
 @theme {
   --color-surface: #ffffff;
   --color-surface-raised: #ffffff;
+  --color-code-bg: #0f172a;
+  --color-code-fg: #f1f5f9;
 }
 
 .dark {
   color-scheme: dark;
   --color-surface: #111827;
   --color-surface-raised: #1e293b;
+  --color-code-bg: #020617;
+  --color-code-fg: #f1f5f9;
   --color-slate-50: #0b1120;
   --color-slate-100: #111827;
   --color-slate-200: #1f2937;

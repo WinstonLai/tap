@@ -7,7 +7,7 @@ import { configureExcalidrawAssets } from '../lib/excalidrawAssets';
 import { sanitizeDiagramScene } from '../lib/diagramScene';
 import { renderSceneToPng } from '../lib/diagramSnapshot';
 import { registerDiagramFlusher } from '../lib/diagramFlush';
-import { getTheme } from '../lib/theme';
+import { useTheme } from '../lib/theme';
 import {
   bindArrowToSceneTables,
   buildCrowFootArrowSkeleton,
@@ -293,7 +293,7 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
     setLinkModalOpen(false);
   };
 
-  const theme = getTheme();
+  const theme = useTheme();
   const activePreset = activeCardinality ? CROWFOOT_PRESETS.find((p) => p.id === activeCardinality) : null;
 
   return (

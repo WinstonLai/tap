@@ -25,7 +25,7 @@ export default class ErrorBoundary extends Component<{ children: ReactNode }, St
             <p className="mt-2 text-sm text-slate-600">
               An unexpected error interrupted this page. Your saved progress is preserved.
             </p>
-            <pre className="mt-3 max-h-32 overflow-auto rounded bg-slate-900 p-2.5 text-xs text-slate-100">
+            <pre className="mt-3 max-h-32 overflow-auto rounded bg-code-bg p-2.5 text-xs text-code-fg">
               {this.state.error.message}
             </pre>
             <div className="mt-4 flex gap-2">

@@ -123,7 +123,7 @@ export function Modal({
 export function Markdown({ md, className = '' }: { md: string; className?: string }) {
   return (
     <div
-      className={`prose prose-sm max-w-none prose-slate dark:prose-invert prose-pre:bg-slate-900 prose-pre:text-slate-100 ${className}`}
+      className={`prose prose-sm max-w-none prose-slate dark:prose-invert prose-pre:bg-code-bg prose-pre:text-code-fg ${className}`}
       dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(md) }}
     />
   );
