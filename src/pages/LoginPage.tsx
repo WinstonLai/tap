@@ -31,14 +31,14 @@ export default function LoginPage() {
   return (
     <LoginBackdrop>
       <div className="mb-6 text-center">
-        <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/20 ring-1 ring-emerald-300/40">
+        <div className="mx-auto mb-3 flex h-13 w-13 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400/25 via-teal-400/20 to-cyan-400/25 shadow-[0_0_28px_rgba(52,211,153,0.28)] ring-1 ring-emerald-300/45 backdrop-blur-md">
           <span className="text-lg font-bold tracking-tight text-emerald-300">365</span>
         </div>
         <h1 className="text-2xl font-bold tracking-tight text-white">Healthy 365 Tech Assessment</h1>
         <p className="mt-1 text-sm text-white/75">HPB CDOO Data Engineering Assessment Portal</p>
       </div>
 
-      <div className="rounded-2xl border border-white/15 bg-surface p-6 text-slate-800 shadow-2xl">
+      <div className="rounded-2xl border border-white/15 bg-surface/95 p-6 text-slate-800 shadow-[0_24px_80px_-16px_rgba(0,0,0,0.65)] ring-1 ring-emerald-300/15 backdrop-blur-xl">
         {!isSupabaseConfigured && (
           <div className="mb-4">
             <Alert tone="amber">

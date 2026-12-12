@@ -68,3 +68,250 @@ body {
   background-color: var(--color-slate-100);
   font-weight: 600;
 }
+
+/* Landing page Gen-Z wellness backdrop animations */
+@keyframes landing-aurora-a {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+  33% {
+    transform: translate3d(5%, 7%, 0) scale(1.12) rotate(12deg);
+  }
+  66% {
+    transform: translate3d(-4%, 3%, 0) scale(0.94) rotate(-8deg);
+  }
+}
+
+@keyframes landing-aurora-b {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+  40% {
+    transform: translate3d(-6%, -5%, 0) scale(1.15) rotate(-14deg);
+  }
+  75% {
+    transform: translate3d(4%, -8%, 0) scale(0.92) rotate(10deg);
+  }
+}
+
+@keyframes landing-float-a {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(-2.5deg);
+  }
+  50% {
+    transform: translate3d(0, -14px, 0) rotate(-0.5deg);
+  }
+}
+
+@keyframes landing-float-b {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(2.5deg);
+  }
+  50% {
+    transform: translate3d(0, -16px, 0) rotate(0.5deg);
+  }
+}
+
+@keyframes landing-float-c {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(1.5deg);
+  }
+  50% {
+    transform: translate3d(0, 13px, 0) rotate(3.2deg);
+  }
+}
+
+@keyframes landing-float-chip {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -8px, 0) scale(1.03);
+  }
+}
+
+@keyframes landing-ecg-flow {
+  0% {
+    stroke-dashoffset: 1600;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes landing-ring-breathe {
+  0%, 100% {
+    stroke-dashoffset: 48;
+  }
+  50% {
+    stroke-dashoffset: 22;
+  }
+}
+
+@keyframes landing-heartbeat {
+  0%, 100% {
+    transform: scale(1);
+  }
+  14% {
+    transform: scale(1.22);
+  }
+  28% {
+    transform: scale(1);
+  }
+  42% {
+    transform: scale(1.15);
+  }
+  56% {
+    transform: scale(1);
+  }
+}
+
+@keyframes landing-eq-bar {
+  0%, 100% {
+    transform: scaleY(0.35);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes landing-spark-rise {
+  0% {
+    transform: translate3d(0, 20px, 0) scale(0.6);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.85;
+  }
+  80% {
+    opacity: 0.65;
+  }
+  100% {
+    transform: translate3d(12px, -90px, 0) scale(1.15);
+    opacity: 0;
+  }
+}
+
+@keyframes landing-spin-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes landing-card-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.login-aurora-a {
+  animation: landing-aurora-a 18s ease-in-out infinite;
+  will-change: transform;
+}
+
+.login-aurora-b {
+  animation: landing-aurora-b 22s ease-in-out infinite;
+  will-change: transform;
+}
+
+.login-float-a {
+  animation: landing-float-a 7.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.login-float-b {
+  animation: landing-float-b 8.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.login-float-c {
+  animation: landing-float-c 9s ease-in-out infinite;
+  will-change: transform;
+}
+
+.login-float-chip {
+  animation: landing-float-chip 5.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.login-ecg-flow {
+  stroke-dasharray: 280 1320;
+  animation: landing-ecg-flow 6.5s linear infinite;
+}
+
+.login-ecg-flow-slow {
+  stroke-dasharray: 200 1400;
+  animation: landing-ecg-flow 9.5s linear infinite;
+}
+
+.login-ring-breathe {
+  stroke-dasharray: 188.5;
+  animation: landing-ring-breathe 5.5s ease-in-out infinite;
+}
+
+.login-heartbeat {
+  animation: landing-heartbeat 1.8s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.login-eq-bar {
+  animation: landing-eq-bar 1.3s ease-in-out infinite;
+  transform-origin: bottom;
+}
+
+.login-spark {
+  animation: landing-spark-rise var(--spark-dur, 10s) ease-in-out var(--spark-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.login-spin-slow {
+  animation: landing-spin-slow 48s linear infinite;
+  transform-origin: center;
+}
+
+.login-spin-reverse {
+  animation: landing-spin-slow 64s linear infinite reverse;
+  transform-origin: center;
+}
+
+.login-card-enter {
+  animation: landing-card-enter 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.login-dot-grid {
+  background-image: radial-gradient(rgba(167, 243, 208, 0.16) 1px, transparent 1px);
+  background-size: 28px 28px;
+  mask-image: radial-gradient(ellipse 75% 75% at 50% 50%, #000 30%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 75% at 50% 50%, #000 30%, transparent 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-aurora-a,
+  .login-aurora-b,
+  .login-float-a,
+  .login-float-b,
+  .login-float-c,
+  .login-float-chip,
+  .login-ecg-flow,
+  .login-ecg-flow-slow,
+  .login-ring-breathe,
+  .login-heartbeat,
+  .login-eq-bar,
+  .login-spark,
+  .login-spin-slow,
+  .login-spin-reverse,
+  .login-card-enter {
+    animation: none !important;
+    transition: none !important;
+  }
+}
