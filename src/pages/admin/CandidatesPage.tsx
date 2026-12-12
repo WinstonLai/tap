@@ -481,12 +481,12 @@ export default function CandidatesPage() {
                               {row.total} / {row.maxTotal}
                             </span>
                           ) : (
-                            <span className="text-slate-400">not marked</span>
+                            <span className="text-slate-500">not marked</span>
                           )}
                         </td>
                         <td className="px-4 py-3 font-mono text-xs text-slate-600">
                           <div>{formatDuration(c.active_seconds)}</div>
-                          <div className="text-slate-400">
+                          <div className="text-slate-500">
                             {row.elapsed !== null ? formatDuration(row.elapsed) : '—'}
                           </div>
                         </td>
@@ -500,7 +500,7 @@ export default function CandidatesPage() {
                             {c.access_starts_at && (
                               <div className="text-slate-500">Opens: {formatDateTime(c.access_starts_at)}</div>
                             )}
-                            <div className={expired ? 'text-rose-600 dark:text-rose-400' : 'text-slate-700'}>
+                            <div className={expired ? 'text-rose-700 dark:text-rose-400' : 'text-slate-700'}>
                               Until: {formatDateTime(c.access_expires_at)}
                             </div>
                           </button>

@@ -70,7 +70,7 @@ export default function ActionMenu({ items }: { items: MenuItem[] }) {
               }}
               className={`block w-full px-3.5 py-2 text-left text-sm disabled:opacity-40 ${
                 item.danger
-                  ? 'text-rose-600 dark:text-rose-400 hover:bg-rose-50'
+                  ? 'text-rose-700 dark:text-rose-400 hover:bg-rose-50'
                   : 'text-slate-700 hover:bg-slate-100'
               }`}
             >

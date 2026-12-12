@@ -32,7 +32,7 @@ export default function LoginPage() {
     <LoginBackdrop>
       <div className="mb-6 text-center">
         <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/20 ring-1 ring-emerald-300/40">
-          <span className="text-lg font-bold tracking-tight text-emerald-200">365</span>
+          <span className="text-lg font-bold tracking-tight text-emerald-300">365</span>
         </div>
         <h1 className="text-2xl font-bold tracking-tight text-white">Healthy 365 Tech Assessment</h1>
         <p className="mt-1 text-sm text-white/75">HPB CDOO Data Engineering Assessment Portal</p>

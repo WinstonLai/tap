@@ -17,9 +17,9 @@ export function Button({
     md: 'px-3.5 py-2 text-sm',
   }[size];
   const variants = {
-    primary: 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm',
+    primary: 'bg-emerald-700 text-white hover:bg-emerald-800 shadow-sm',
     secondary: 'border border-slate-300 bg-surface text-slate-700 hover:bg-slate-100',
-    danger: 'bg-rose-600 text-white hover:bg-rose-700 shadow-sm',
+    danger: 'bg-rose-700 text-white hover:bg-rose-800 shadow-sm',
     ghost: 'text-slate-600 hover:bg-slate-100 hover:text-slate-800',
   }[variant];
   return <button className={`${base} ${sizes} ${variants} ${className}`} {...props} />;
@@ -34,11 +34,11 @@ export function Badge({
 }) {
   const tones = {
     slate: 'bg-slate-100 text-slate-700 border-slate-200',
-    emerald: 'bg-emerald-50 text-emerald-700 dark:text-emerald-300 border-emerald-200',
-    amber: 'bg-amber-50 text-amber-700 dark:text-amber-300 border-amber-200',
-    rose: 'bg-rose-50 text-rose-700 dark:text-rose-300 border-rose-200',
-    indigo: 'bg-indigo-50 text-indigo-700 dark:text-indigo-300 border-indigo-200',
-    sky: 'bg-sky-50 text-sky-700 dark:text-sky-300 border-sky-200',
+    emerald: 'bg-emerald-50 text-emerald-800 dark:text-emerald-300 border-emerald-200',
+    amber: 'bg-amber-50 text-amber-800 dark:text-amber-300 border-amber-200',
+    rose: 'bg-rose-50 text-rose-800 dark:text-rose-300 border-rose-200',
+    indigo: 'bg-indigo-50 text-indigo-800 dark:text-indigo-300 border-indigo-200',
+    sky: 'bg-sky-50 text-sky-800 dark:text-sky-300 border-sky-200',
   }[tone];
   return (
     <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${tones}`}>
@@ -55,10 +55,10 @@ export function Alert({
   children: ReactNode;
 }) {
   const tones = {
-    rose: 'border-rose-200 bg-rose-50 text-rose-800 dark:text-rose-200',
-    amber: 'border-amber-200 bg-amber-50 text-amber-800 dark:text-amber-200',
-    emerald: 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:text-emerald-200',
-    sky: 'border-sky-200 bg-sky-50 text-sky-800 dark:text-sky-200',
+    rose: 'border-rose-200 bg-rose-50 text-rose-800 dark:text-rose-300',
+    amber: 'border-amber-200 bg-amber-50 text-amber-900 dark:text-amber-300',
+    emerald: 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:text-emerald-300',
+    sky: 'border-sky-200 bg-sky-50 text-sky-900 dark:text-sky-300',
   }[tone];
   return <div className={`rounded-lg border px-3.5 py-2.5 text-sm ${tones}`}>{children}</div>;
 }

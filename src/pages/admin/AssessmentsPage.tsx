@@ -445,7 +445,7 @@ export default function AssessmentsPage() {
             </div>
           </div>
 
-          <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-800 dark:text-sky-200">
+          <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900 dark:text-sky-300">
             The generator creates a <strong>Draft</strong> variation with 100 total marks, runs automated rubric
             self-checks (model answers ≥ 85%, off-topic ≤ 20%), synthesizes relational Healthy 365 CSVs with planted
             data-quality anomalies, and packages <code>sample_data.zip</code> into private Storage.

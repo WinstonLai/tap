@@ -274,7 +274,7 @@ export default function AssessmentDetailPage() {
       <AdminHeader />
       <main className="mx-auto max-w-7xl px-4 py-6">
         <div className="mb-4">
-          <Link to="/admin/assessments" className="text-sm text-emerald-600 dark:text-emerald-400 hover:underline">
+          <Link to="/admin/assessments" className="text-sm font-medium text-emerald-700 dark:text-emerald-400 hover:underline">
             ← Back to Assessments &amp; AI Studio
           </Link>
         </div>
@@ -362,7 +362,13 @@ export default function AssessmentDetailPage() {
                   <span>Questions: <strong>{validation.questionCount}</strong></span>
                   <span>
                     Total marks:{' '}
-                    <strong className={validation.totalMarks === 100 ? 'text-emerald-600' : 'text-rose-600'}>
+                    <strong
+                      className={
+                        validation.totalMarks === 100
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-rose-700 dark:text-rose-400'
+                      }
+                    >
                       {validation.totalMarks} / 100
                     </strong>
                   </span>
@@ -393,10 +399,22 @@ export default function AssessmentDetailPage() {
                           <td className="px-2.5 py-1.5">
                             {sc.rubricSum}/{sc.maxScore}
                           </td>
-                          <td className={`px-2.5 py-1.5 ${sc.modelPct >= 85 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                          <td
+                            className={`px-2.5 py-1.5 font-medium ${
+                              sc.modelPct >= 85
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-700 dark:text-rose-400'
+                            }`}
+                          >
                             {sc.modelPct}%
                           </td>
-                          <td className={`px-2.5 py-1.5 ${sc.offTopicPct <= 20 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                          <td
+                            className={`px-2.5 py-1.5 font-medium ${
+                              sc.offTopicPct <= 20
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-700 dark:text-rose-400'
+                            }`}
+                          >
                             {sc.offTopicPct}%
                           </td>
                         </tr>
@@ -446,7 +464,7 @@ export default function AssessmentDetailPage() {
 
               {genLog?.anomaly_manifest && genLog.anomaly_manifest.length > 0 && (
                 <div>
-                  <p className="mb-1.5 font-medium text-amber-700 dark:text-amber-300">
+                  <p className="mb-1.5 font-medium text-amber-800 dark:text-amber-300">
                     Planted Data-Quality Anomalies (Admin-Only Ground Truth):
                   </p>
                   <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-lg border border-amber-200 bg-amber-50/50 p-2.5">

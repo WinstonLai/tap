@@ -46,7 +46,7 @@ export default function ScheduledGate({ onUnlocked }: { onUnlocked: () => void }
       <CandidateHeader right={<Button variant="ghost" onClick={() => signOut()}>Sign out</Button>} />
       <main className="mx-auto max-w-xl px-4 py-16">
         <div className="rounded-xl border border-slate-200 bg-surface p-8 text-center shadow-sm">
-          <p className="text-xs font-semibold tracking-wider text-emerald-600 dark:text-emerald-400 uppercase">
+          <p className="text-xs font-semibold tracking-wider text-emerald-700 dark:text-emerald-400 uppercase">
             Scheduled Assessment
           </p>
           <h1 className="mt-2 text-2xl font-bold text-slate-800">Your assessment has not opened yet</h1>

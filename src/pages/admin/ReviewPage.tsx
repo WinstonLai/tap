@@ -189,7 +189,7 @@ export default function ReviewPage() {
       <AdminHeader />
       <main className="mx-auto max-w-7xl px-4 py-6">
         <div className="mb-4">
-          <Link to="/admin" className="text-sm text-emerald-600 dark:text-emerald-400 hover:underline">
+          <Link to="/admin" className="text-sm font-medium text-emerald-700 dark:text-emerald-400 hover:underline">
             ← Back to Candidates
           </Link>
         </div>
@@ -290,7 +290,7 @@ export default function ReviewPage() {
                           />
                         ) : (
                           !ans?.code?.trim() && !diagImg && (
-                            <p className="italic text-sm text-slate-400">No answer submitted.</p>
+                            <p className="italic text-sm text-slate-500">No answer submitted.</p>
                           )
                         )}
                       </div>
@@ -311,7 +311,13 @@ export default function ReviewPage() {
                               {mark.rubric_hits.map((h) => (
                                 <li key={h.id} className="flex items-center justify-between gap-2 rounded bg-slate-50 px-2.5 py-1.5">
                                   <span>
-                                    <span className={h.matched ? 'mr-1.5 font-bold text-emerald-600' : 'mr-1.5 font-bold text-rose-500'}>
+                                    <span
+                                      className={
+                                        h.matched
+                                          ? 'mr-1.5 font-bold text-emerald-700 dark:text-emerald-400'
+                                          : 'mr-1.5 font-bold text-rose-700 dark:text-rose-400'
+                                      }
+                                    >
                                       {h.matched ? '✓' : '✗'}
                                     </span>
                                     {h.label}
