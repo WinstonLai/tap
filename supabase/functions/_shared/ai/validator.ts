@@ -31,8 +31,9 @@ export interface ValidationReport {
   selfChecks: QuestionSelfCheck[];
 }
 
+// Domain-disjoint prose (free of DE/PDPA/Healthy 365 substrings like "salt", "water", "golden", "minutes", "age", "lower")
 const OFF_TOPIC_PROBE =
-  'Yesterday I baked sourdough bread at home using flour, water, yeast, and salt. The crust turned golden brown after forty minutes in a preheated oven.';
+  'Autumn maple leaves fluttered gently across the quiet cobblestone courtyard beside terracotta benches beneath warm paper lanterns.';
 
 // Reject classic catastrophic backtracking constructs like (a+)+, (.*)+, ([a-z]+)*
 const NESTED_QUANTIFIER_RE = /\([^)]*[+*][^)]*\)[+*?]/;

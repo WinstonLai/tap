@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import { synthesizeHealthy365Dataset } from './healthy365DataGen';
-import { validateGeneratedAssessment } from './validator';
+import { validateGeneratedAssessment, validateQuestion } from './validator';
 import { buildMockVariationPayload } from './mockVariation';
 import { buildZip } from './zipBuilder';
 import { callLlmJson, DEFAULT_MODELS, extractJsonObject } from './llmProviders';
@@ -41,6 +41,29 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
     expect(report.errors.some((e) => e.includes('expected exactly 100'))).toBe(true);
     expect(report.errors.some((e) => e.includes('nested quantifier'))).toBe(true);
     expect(report.errors.some((e) => e.includes('below 85% threshold'))).toBe(true);
+  });
+
+  it('does not falsely flag legitimate PDPA/streaming/medallion/MVPA rubric keywords in off-topic checks', () => {
+    const res = validateQuestion(
+      {
+        id: 'D3',
+        section: 'D',
+        title: 'PDPA Hashing, Watermarks & Golden Layer',
+        answer_type: 'rich_text',
+        max_score: 6,
+        prompt_md: 'Explain salted hashing, streaming watermarks, golden tables, and 10-minute MVPA windows.',
+        model_answer_md: 'Use SHA-256 with a secret salt, event-time watermark handling, medallion golden layer tables, and >=10 continuous minutes.',
+        rubric: [
+          { label: 'Salted hashing', points: 2, patterns: ['\\bsalt\\b', 'sha-?256'], match: 'any', source: 'text' },
+          { label: 'Watermarks & golden layer', points: 2, patterns: ['water', 'golden'], match: 'any', source: 'text' },
+          { label: 'MVPA minutes', points: 2, patterns: ['minutes'], match: 'any', source: 'text' },
+        ],
+      },
+      { D: 'Section D: Pipeline Architecture, Governance & PDPA' },
+    );
+    expect(res.selfCheck.offTopicPct).toBe(0);
+    expect(res.selfCheck.modelPct).toBe(100);
+    expect(res.errors).toEqual([]);
   });
 
   it('synthesizes deterministic, relational Healthy 365 CSVs across all 6 modules with exact anomaly manifest', () => {
