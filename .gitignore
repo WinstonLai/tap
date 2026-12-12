@@ -10,3 +10,4 @@ dist/
 HPB_Interview_Materials/
 private/
 supabase/seed/
+supabase/.temp/

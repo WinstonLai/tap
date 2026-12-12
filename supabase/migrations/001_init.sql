@@ -278,6 +278,30 @@ drop policy if exists marks_admin on public.marks;
 create policy marks_admin on public.marks for all
   using (public.is_admin()) with check (public.is_admin());
 
+-- Explicit table grants (newer Supabase Postgres 17+ projects no longer grant
+-- CRUD on postgres-created tables to authenticated/service_role by default;
+-- anon intentionally keeps zero table access, and RLS enforces all row rules).
+grant select on public.admins to authenticated;
+grant select, insert, update, delete on
+  public.assessments,
+  public.assessment_generation_logs,
+  public.questions,
+  public.candidates,
+  public.answers,
+  public.answer_key,
+  public.marks
+to authenticated;
+grant all on
+  public.admins,
+  public.assessments,
+  public.assessment_generation_logs,
+  public.questions,
+  public.candidates,
+  public.answers,
+  public.answer_key,
+  public.marks
+to service_role;
+
 -- ---------------------------------------------------------------------------
 -- Active-time tracking & scheduled-start RPCs (server-authoritative)
 -- ---------------------------------------------------------------------------
