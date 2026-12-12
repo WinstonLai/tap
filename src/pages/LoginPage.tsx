@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { errorMessage, isSupabaseConfigured, supabase } from '../lib/supabase';
+import BrandMark from '../components/BrandMark';
 import LoginBackdrop from '../components/LoginBackdrop';
 import { Alert, Button } from '../components/ui';
 
@@ -31,9 +32,10 @@ export default function LoginPage() {
   return (
     <LoginBackdrop>
       <div className="mb-6 text-center">
-        <div className="mx-auto mb-3 flex h-13 w-13 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400/25 via-teal-400/20 to-cyan-400/25 shadow-[0_0_28px_rgba(52,211,153,0.28)] ring-1 ring-emerald-300/45 backdrop-blur-md">
-          <span className="text-lg font-bold tracking-tight text-emerald-300">365</span>
-        </div>
+        <BrandMark
+          className="mx-auto mb-3 h-14 w-14 shadow-[0_0_32px_rgba(52,211,153,0.35)]"
+          animated
+        />
         <h1 className="text-2xl font-bold tracking-tight text-white">Healthy 365 Tech Assessment</h1>
         <p className="mt-1 text-sm text-white/75">HPB CDOO Data Engineering Assessment Portal</p>
       </div>
