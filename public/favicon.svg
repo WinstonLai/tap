@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="4" y1="2" x2="60" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#052e2b" />
+      <stop offset="52%" stop-color="#073b3a" />
+      <stop offset="100%" stop-color="#0a2540" />
+    </linearGradient>
+    <radialGradient id="aura-tl" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(14 12) rotate(45) scale(36)">
+      <stop offset="0%" stop-color="#a3e635" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="aura-br" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(54 54) rotate(-135) scale(34)">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="rim" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#bef264" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#34d399" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.5" />
+    </linearGradient>
+    <linearGradient id="heart" x1="15" y1="18" x2="48" y2="51" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" />
+      <stop offset="52%" stop-color="#10b981" />
+      <stop offset="100%" stop-color="#06b6d4" />
+    </linearGradient>
+    <linearGradient id="leaf" x1="31" y1="18" x2="43" y2="9" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4ade80" />
+      <stop offset="100%" stop-color="#bef264" />
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle icon tile -->
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#bg)" />
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#aura-tl)" />
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#aura-br)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke="url(#rim)" stroke-width="1.5" />
+
+  <!-- Fresh sprout leaf -->
+  <path
+    d="M31.2 18.6C31.1 12.2 36.2 8.2 43.2 9.2C42.2 15.6 37.5 19.3 31.2 18.6Z"
+    fill="url(#leaf)"
+  />
+  <path
+    d="M32.6 17.3C35.2 14.8 37.8 12.8 40.7 11.2"
+    stroke="#052e2b"
+    stroke-opacity="0.45"
+    stroke-width="1.2"
+    stroke-linecap="round"
+  />
+
+  <!-- Vitality heart -->
+  <path
+    d="M31 51.5C31 51.5 13 40.5 13 27.6C13 21.3 18 16.6 23.8 16.6C27.2 16.6 29.7 18.3 31 20.6C32.3 18.3 34.8 16.6 38.2 16.6C44 16.6 49 21.3 49 27.6C49 40.5 31 51.5 31 51.5Z"
+    fill="url(#heart)"
+  />
+
+  <!-- Soft glossy lobe highlight -->
+  <path
+    d="M17.4 25.8C17.8 22.3 20.3 20 23.4 19.8"
+    stroke="#ffffff"
+    stroke-opacity="0.4"
+    stroke-width="2"
+    stroke-linecap="round"
+  />
+
+  <!-- Active heartbeat pulse line -->
+  <path
+    d="M16.5 33H22.8L26 26.2L30.3 39.4L34.3 29.6L37.4 33H45.5"
+    stroke="#ffffff"
+    stroke-width="3.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Gen-Z 4-point sparkle -->
+  <path
+    d="M50.5 10.2L51.7 13.8L55.3 15L51.7 16.2L50.5 19.8L49.3 16.2L45.7 15L49.3 13.8L50.5 10.2Z"
+    fill="#d9f99d"
+  />
+  <circle cx="14.5" cy="48.5" r="2" fill="#67e8f9" fill-opacity="0.85" />
+</svg>

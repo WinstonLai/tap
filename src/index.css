@@ -288,6 +288,23 @@ body {
   animation: landing-card-enter 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes brand-sparkle-twinkle {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.18) rotate(15deg);
+    opacity: 1;
+  }
+}
+
+.brand-sparkle {
+  animation: brand-sparkle-twinkle 3.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
 .login-dot-grid {
   background-image: radial-gradient(rgba(167, 243, 208, 0.16) 1px, transparent 1px);
   background-size: 28px 28px;
@@ -310,7 +327,8 @@ body {
   .login-spark,
   .login-spin-slow,
   .login-spin-reverse,
-  .login-card-enter {
+  .login-card-enter,
+  .brand-sparkle {
     animation: none !important;
     transition: none !important;
   }
