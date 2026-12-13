@@ -11,7 +11,13 @@ export default function SubmittedPage() {
 
   return (
     <div className="min-h-screen">
-      <CandidateHeader right={<Button variant="ghost" onClick={() => signOut()}>Sign out</Button>} />
+      <CandidateHeader
+        right={
+          <Button variant="secondary" size="sm" className="h-8 whitespace-nowrap" onClick={() => signOut()}>
+            Sign out
+          </Button>
+        }
+      />
       <main className="mx-auto max-w-xl px-4 py-16">
         <div className="rounded-xl border border-emerald-200 bg-surface p-8 text-center shadow-sm">
           <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-xl text-emerald-700 dark:text-emerald-300">

@@ -305,11 +305,81 @@ body {
   transform-origin: center;
 }
 
+/* Keep Excalidraw's internal loading overlay hidden during contained mount transition */
+.excalidraw-host .LoadingMessage {
+  opacity: 0;
+}
+
+/* Adaptive light/dark tokens for the animated landing backdrop */
+:root {
+  --login-bg-wash:
+    radial-gradient(circle at 20% 20%, rgba(16, 185, 129, 0.16), transparent 52%),
+    radial-gradient(circle at 82% 24%, rgba(6, 182, 212, 0.14), transparent 48%),
+    radial-gradient(circle at 75% 84%, rgba(139, 92, 246, 0.12), transparent 50%),
+    radial-gradient(circle at 18% 82%, rgba(244, 63, 94, 0.09), transparent 46%);
+  --login-vignette: radial-gradient(
+    circle at 50% 50%,
+    rgba(244, 251, 248, 0.72) 0%,
+    rgba(244, 251, 248, 0.28) 48%,
+    transparent 78%
+  );
+  --login-ecg-1: #059669;
+  --login-ecg-2: #65a30d;
+  --login-ecg-3: #0891b2;
+  --login-echo-1: #e11d48;
+  --login-echo-2: #7c3aed;
+  --login-ecg-base: rgba(5, 150, 105, 0.16);
+  --login-ring-1: #059669;
+  --login-ring-2: #65a30d;
+  --login-ring-3: #0891b2;
+  --login-ring-4: #7c3aed;
+  --login-ring-opacity: 0.28;
+  --login-step-track: rgba(15, 23, 42, 0.12);
+}
+
+.dark {
+  --login-bg-wash:
+    radial-gradient(circle at 20% 20%, rgba(16, 185, 129, 0.22), transparent 52%),
+    radial-gradient(circle at 82% 24%, rgba(6, 182, 212, 0.2), transparent 48%),
+    radial-gradient(circle at 75% 84%, rgba(139, 92, 246, 0.2), transparent 50%),
+    radial-gradient(circle at 18% 82%, rgba(244, 63, 94, 0.14), transparent 46%);
+  --login-vignette: radial-gradient(
+    circle at 50% 50%,
+    rgba(4, 17, 20, 0.48) 0%,
+    rgba(4, 17, 20, 0.14) 48%,
+    transparent 78%
+  );
+  --login-ecg-1: #34d399;
+  --login-ecg-2: #a3e635;
+  --login-ecg-3: #22d3ee;
+  --login-echo-1: #fb7185;
+  --login-echo-2: #a78bfa;
+  --login-ecg-base: rgba(167, 243, 208, 0.1);
+  --login-ring-1: #34d399;
+  --login-ring-2: #a3e635;
+  --login-ring-3: #22d3ee;
+  --login-ring-4: #a78bfa;
+  --login-ring-opacity: 0.22;
+  --login-step-track: rgba(255, 255, 255, 0.12);
+}
+
+.login-bg-wash {
+  background: var(--login-bg-wash);
+}
+
+.login-vignette {
+  background: var(--login-vignette);
+}
+
 .login-dot-grid {
-  background-image: radial-gradient(rgba(167, 243, 208, 0.16) 1px, transparent 1px);
+  background-image: radial-gradient(rgba(5, 150, 105, 0.16) 1px, transparent 1px);
   background-size: 28px 28px;
   mask-image: radial-gradient(ellipse 75% 75% at 50% 50%, #000 30%, transparent 100%);
   -webkit-mask-image: radial-gradient(ellipse 75% 75% at 50% 50%, #000 30%, transparent 100%);
+}
+
+.dark .login-dot-grid {
+  background-image: radial-gradient(rgba(167, 243, 208, 0.16) 1px, transparent 1px);
 }
 
 @media (prefers-reduced-motion: reduce) {

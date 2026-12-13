@@ -6,7 +6,7 @@ import { JSDOM } from 'jsdom';
 import { compile } from 'tailwindcss';
 import { describe, expect, it } from 'vitest';
 import { Alert, Badge, Button } from '../components/ui';
-import { applyTheme, getTheme, toggleTheme } from './theme';
+import { applySystemThemeIfUnset, applyTheme, getTheme, toggleTheme } from './theme';
 
 // Standard Tailwind sRGB hex equivalents for the light palette shades used across the UI.
 const LIGHT_PALETTE: Record<string, string> = {
@@ -301,9 +301,27 @@ describe('UI theme isolation and WCAG AA contrast checks', () => {
       expect(toggleTheme()).toBe('light');
       expect(dom.window.document.documentElement.classList.contains('dark')).toBe(false);
       expect(dom.window.localStorage.getItem('theme')).toBe('light');
+
+      // Explicit saved preference should not be overridden by OS theme changes
+      expect(applySystemThemeIfUnset(true)).toBeNull();
+      expect(dom.window.document.documentElement.classList.contains('dark')).toBe(false);
+
+      // Without a saved preference, OS theme changes sync live
+      dom.window.localStorage.removeItem('theme');
+      expect(applySystemThemeIfUnset(true)).toBe('dark');
+      expect(dom.window.document.documentElement.classList.contains('dark')).toBe(true);
+      expect(applySystemThemeIfUnset(false)).toBe('light');
+      expect(dom.window.document.documentElement.classList.contains('dark')).toBe(false);
     } finally {
       Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true });
       Object.defineProperty(globalThis, 'document', { value: prevDocument, configurable: true });
     }
+  });
+
+  it('confines Excalidraw loading overlay inside a positioned host and provides full-screen toggle controls', () => {
+    const src = readFileSync(resolve('src/components/DiagramEditor.tsx'), 'utf8');
+    expect(src).toContain('excalidraw-host relative isolate');
+    expect(src).toContain('Exit full screen');
+    expect(src).toContain('Full screen');
   });
 });

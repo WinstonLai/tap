@@ -26,6 +26,20 @@ describe('LoginBackdrop animated wellness background', () => {
     expect(html).toContain('+50 pts');
   });
 
+  it('supports adaptive light and dark themes across backdrop canvas, cards, and SVG tokens', () => {
+    const html = renderToStaticMarkup(createElement(LoginBackdrop, null, createElement('span', null, 'Portal')));
+    expect(html).toContain('bg-[#f4fbf8]');
+    expect(html).toContain('dark:bg-[#041114]');
+    expect(html).toContain('login-bg-wash');
+    expect(html).toContain('login-vignette');
+    expect(html).toContain('var(--login-ecg-1)');
+
+    const css = readFileSync(resolve('src/index.css'), 'utf8');
+    expect(css).toContain('--login-bg-wash');
+    expect(css).toContain('--login-ecg-1');
+    expect(css).toContain('.dark .login-dot-grid');
+  });
+
   it('disables landing animations cleanly under prefers-reduced-motion: reduce', () => {
     const css = readFileSync(resolve('src/index.css'), 'utf8');
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
