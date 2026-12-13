@@ -146,6 +146,7 @@ export default function AssessmentPage() {
   };
 
   const answeredCount = questions.filter((q) => isAnswered(answers[q.id])).length;
+  const totalMarks = questions.reduce((n, q) => n + Number(q.max_score), 0);
 
   const saveLabel =
     saveStatus === 'saving'
@@ -181,9 +182,9 @@ export default function AssessmentPage() {
   return (
     <div className="min-h-screen">
       <CandidateHeader
-        subtitle={assessment ? `${assessment.cycle_name} · ${assessment.title}` : undefined}
+        subtitle={assessment?.cycle_name}
         right={
-          <div className="flex items-center gap-2">
+          <>
             <span className="hidden h-8 items-center whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 font-mono text-xs text-slate-700 sm:inline-flex">
               {isPaused ? 'Paused' : 'Active'}: {formatDuration(activeSeconds)}
             </span>
@@ -219,9 +220,22 @@ export default function AssessmentPage() {
             >
               Review &amp; submit
             </Button>
-          </div>
+          </>
         }
       />
+
+      {assessment && (
+        <div className="border-b border-slate-200 bg-surface/60">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2.5">
+            <p className="text-sm font-medium leading-snug text-slate-700">{assessment.title}</p>
+            {questions.length > 0 && (
+              <p className="text-xs text-slate-500">
+                {questions.length} {questions.length === 1 ? 'question' : 'questions'} · {totalMarks} marks
+              </p>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="mx-auto grid max-w-7xl gap-6 px-4 py-6 lg:grid-cols-[260px_1fr]">
         {/* Question navigator */}

@@ -14,19 +14,19 @@ export default function CandidateHeader({
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-surface/95 backdrop-blur">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3">
+        <div className="flex min-w-0 items-center gap-3">
           <BrandMark className="h-8 w-8 shrink-0 shadow-sm" />
           <div className="min-w-0">
-            <p className="truncate text-sm font-semibold leading-tight text-slate-800">Healthy 365 Tech Assessment</p>
+            <p className="text-sm font-semibold leading-tight text-slate-800">Healthy 365 Tech Assessment</p>
             {subtitle && (
-              <p className="truncate text-xs text-slate-500" title={subtitle}>
+              <p className="mt-0.5 text-xs leading-snug text-slate-500">
                 {subtitle}
               </p>
             )}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="secondary"
             size="sm"
