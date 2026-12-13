@@ -11,6 +11,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [catFlipped, setCatFlipped] = useState(false);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -34,10 +35,60 @@ export default function LoginPage() {
   return (
     <LoginBackdrop>
       <div className="mb-6 text-center">
-        <BrandMark
-          className="mx-auto mb-3 h-14 w-14 shadow-[0_10px_28px_rgba(5,150,105,0.22)] dark:shadow-[0_0_32px_rgba(52,211,153,0.35)]"
-          animated
-        />
+        <div className="relative mx-auto mb-3 h-14 w-14">
+          <button
+            type="button"
+            onClick={() => setCatFlipped((prev) => !prev)}
+            aria-pressed={catFlipped}
+            aria-label={
+              catFlipped
+                ? 'Cat waving hi! Click to flip back to Healthy 365 logo'
+                : 'Healthy 365 logo'
+            }
+            className="brand-flip-scene group block h-14 w-14 cursor-pointer rounded-[25%] transition-transform duration-200 hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 focus-visible:ring-offset-[#f4fbf8] dark:focus-visible:ring-emerald-300 dark:focus-visible:ring-offset-[#041114]"
+          >
+            <span
+              className="brand-flip-card block"
+              data-flipped={catFlipped ? 'true' : 'false'}
+            >
+              <span className="brand-flip-face block">
+                <BrandMark
+                  className="h-14 w-14 shadow-[0_10px_28px_rgba(5,150,105,0.22)] dark:shadow-[0_0_32px_rgba(52,211,153,0.35)]"
+                  animated
+                />
+              </span>
+              <span
+                aria-hidden="true"
+                className="brand-flip-face brand-flip-back flex items-center justify-center rounded-[25%] bg-gradient-to-br from-[#052e2b] via-[#073b3a] to-[#0a2540] shadow-[0_10px_28px_rgba(5,150,105,0.26)] ring-1 ring-inset ring-emerald-300/45 select-none dark:shadow-[0_0_32px_rgba(52,211,153,0.4)]"
+              >
+                <span className="-translate-x-1.5 translate-y-0.5 text-[28px] leading-none">
+                  🐱
+                </span>
+                <span
+                  className={`${catFlipped ? 'brand-cat-wave' : ''} absolute right-1 bottom-2 text-[17px] leading-none`}
+                >
+                  👋
+                </span>
+              </span>
+            </span>
+          </button>
+
+          {catFlipped && (
+            <span
+              role="status"
+              aria-live="polite"
+              className="pointer-events-none absolute top-1/2 left-full ml-2.5 -translate-y-1/2"
+            >
+              <span className="brand-hi-pop relative inline-flex items-center whitespace-nowrap rounded-full border border-emerald-500/25 bg-surface-raised px-2.5 py-1 text-xs font-semibold text-emerald-700 shadow-md dark:border-emerald-300/30 dark:bg-emerald-950 dark:text-emerald-300 dark:shadow-[0_0_20px_rgba(52,211,153,0.28)]">
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1/2 -left-1 h-2 w-2 -translate-y-1/2 rotate-45 border-b border-l border-emerald-500/25 bg-surface-raised dark:border-emerald-300/30 dark:bg-emerald-950"
+                />
+                Hi!
+              </span>
+            </span>
+          )}
+        </div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
           Healthy 365 Tech Assessment
         </h1>
