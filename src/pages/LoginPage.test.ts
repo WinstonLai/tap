@@ -26,7 +26,7 @@ describe('LoginPage brand icon Easter egg', () => {
     container.remove();
   });
 
-  it('flips the landing BrandMark to a waving cat saying Hi! on click and flips back on a second click', () => {
+  it('flips the landing BrandMark to a smoothly blinking SVG cat on click and flips back on a second click', () => {
     act(() => {
       root.render(createElement(LoginPage));
     });
@@ -37,45 +37,47 @@ describe('LoginPage brand icon Easter egg', () => {
 
     const card = btn?.querySelector('.brand-flip-card');
     expect(card?.getAttribute('data-flipped')).toBe('false');
-    expect(container.querySelector('[role="status"]')).toBeNull();
-    expect(container.querySelector('.brand-cat-wave')).toBeNull();
+    expect(container.querySelectorAll('.brand-cat-eye').length).toBe(0);
+    expect(container.querySelector('.brand-cat-head')).toBeNull();
 
-    // First click: flip to the waving cat
+    // First click: flip to the animated blinking cat SVG (no emojis or Hi! text bubble)
     act(() => {
       btn?.click();
     });
 
     expect(btn?.getAttribute('aria-pressed')).toBe('true');
     expect(card?.getAttribute('data-flipped')).toBe('true');
-    expect(btn?.textContent).toContain('🐱');
-    expect(btn?.textContent).toContain('👋');
-    expect(container.querySelector('.brand-cat-wave')?.textContent).toBe('👋');
+    expect(btn?.querySelectorAll('svg').length).toBe(2);
+    expect(btn?.querySelectorAll('.brand-cat-eye').length).toBe(2);
+    expect(btn?.querySelector('.brand-cat-head')).not.toBeNull();
+    expect(btn?.querySelector('.brand-cat-ear')).not.toBeNull();
+    expect(container.textContent).not.toContain('🐱');
+    expect(container.textContent).not.toContain('👋');
+    expect(container.querySelector('[role="status"]')).toBeNull();
 
-    const hiBubble = container.querySelector('[role="status"]');
-    expect(hiBubble).not.toBeNull();
-    expect(hiBubble?.textContent).toContain('Hi!');
-
-    // Second click: flip back to the Healthy 365 logo
+    // Second click: flip back to the Healthy 365 logo and pause cat animations
     act(() => {
       btn?.click();
     });
 
     expect(btn?.getAttribute('aria-pressed')).toBe('false');
     expect(card?.getAttribute('data-flipped')).toBe('false');
-    expect(container.querySelector('[role="status"]')).toBeNull();
-    expect(container.querySelector('.brand-cat-wave')).toBeNull();
+    expect(container.querySelectorAll('.brand-cat-eye').length).toBe(0);
+    expect(container.querySelector('.brand-cat-head')).toBeNull();
   });
 
-  it('defines 3D flip and waving animations in CSS and respects prefers-reduced-motion', () => {
+  it('defines smooth blinking cat animations in CSS and respects prefers-reduced-motion', () => {
     const css = readFileSync(resolve('src/index.css'), 'utf8');
     expect(css).toContain('.brand-flip-scene');
     expect(css).toContain(".brand-flip-card[data-flipped='true']");
-    expect(css).toContain('@keyframes brand-cat-wave');
-    expect(css).toContain('@keyframes brand-hi-pop');
+    expect(css).toContain('@keyframes brand-cat-blink');
+    expect(css).toContain('@keyframes brand-cat-head-bob');
+    expect(css).toContain('@keyframes brand-cat-ear-twitch');
 
     const reducedMotionBlock = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
     expect(reducedMotionBlock).toContain('.brand-flip-card');
-    expect(reducedMotionBlock).toContain('.brand-cat-wave');
-    expect(reducedMotionBlock).toContain('.brand-hi-pop');
+    expect(reducedMotionBlock).toContain('.brand-cat-eye');
+    expect(reducedMotionBlock).toContain('.brand-cat-head');
+    expect(reducedMotionBlock).toContain('.brand-cat-ear');
   });
 });
