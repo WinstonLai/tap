@@ -33,7 +33,24 @@ export function toggleTheme(): Theme {
   return next;
 }
 
-/** Reactive hook so editors (CodeMirror, Excalidraw) update immediately when the user toggles light/dark theme. */
+export function hasSavedThemePreference(): boolean {
+  const saved = safeStorage.getItem('theme');
+  return saved === 'dark' || saved === 'light';
+}
+
+export function applySystemThemeIfUnset(prefersDark: boolean): Theme | null {
+  if (hasSavedThemePreference()) return null;
+  const next: Theme = prefersDark ? 'dark' : 'light';
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.toggle('dark', next === 'dark');
+  }
+  if (typeof window !== 'undefined' && typeof window.CustomEvent === 'function') {
+    window.dispatchEvent(new window.CustomEvent<Theme>(THEME_CHANGE_EVENT, { detail: next }));
+  }
+  return next;
+}
+
+/** Reactive hook so editors, headers, and landing views update on manual toggle or OS theme changes. */
 export function useTheme(): Theme {
   const [theme, setTheme] = useState<Theme>(getTheme);
   useEffect(() => {
@@ -42,7 +59,21 @@ export function useTheme(): Theme {
       setTheme(detail === 'dark' || detail === 'light' ? detail : getTheme());
     };
     window.addEventListener(THEME_CHANGE_EVENT, onChange);
-    return () => window.removeEventListener(THEME_CHANGE_EVENT, onChange);
+
+    const media =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+    const onMediaChange = (ev: MediaQueryListEvent) => {
+      const synced = applySystemThemeIfUnset(ev.matches);
+      if (synced) setTheme(synced);
+    };
+    media?.addEventListener?.('change', onMediaChange);
+
+    return () => {
+      window.removeEventListener(THEME_CHANGE_EVENT, onChange);
+      media?.removeEventListener?.('change', onMediaChange);
+    };
   }, []);
   return theme;
 }

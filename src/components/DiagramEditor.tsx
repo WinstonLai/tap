@@ -73,6 +73,28 @@ function CrowFootGlyph({ id }: { id: CrowFootCardinality }) {
   );
 }
 
+function MaximizeIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+      <path d="M15 3h6v6" />
+      <path d="M9 21H3v-6" />
+      <path d="M21 3l-7 7" />
+      <path d="M3 21l7-7" />
+    </svg>
+  );
+}
+
+function MinimizeIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+      <path d="M4 14h6v6" />
+      <path d="M20 10h-6V4" />
+      <path d="M14 10l7-7" />
+      <path d="M3 21l7-7" />
+    </svg>
+  );
+}
+
 /**
  * Excalidraw canvas wrapper with ERD / Star Schema table builder and Crow's Foot notation helpers.
  * IMPORTANT: Excalidraw's unmount swaps in an empty scene before parent cleanup runs, so we NEVER read
@@ -85,6 +107,10 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
   const timerRef = useRef<number | null>(null);
   const onSaveRef = useRef(onSaveDiagram);
   onSaveRef.current = onSaveDiagram;
+  const readyScheduledRef = useRef(false);
+
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [canvasReady, setCanvasReady] = useState(false);
 
   // ERD helper UI state
   const [activeCardinality, setActiveCardinality] = useState<CrowFootCardinality | null>(null);
@@ -294,12 +320,82 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
   };
 
   const theme = useTheme();
+  const initialThemeRef = useRef(theme);
+  const initialData = useMemo(
+    () => ({
+      elements: (initialScene?.elements ?? []) as never,
+      appState: {
+        ...(initialScene?.appState ?? {}),
+        theme: initialThemeRef.current,
+      } as never,
+      files: (initialScene?.files ?? {}) as never,
+      libraryItems: defaultLibraryItems,
+    }),
+    // DiagramEditor is keyed per question; keep initialData stable across renders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  // Guarantee canvas becomes visible even if excalidrawAPI fires unusually slowly.
+  useEffect(() => {
+    const fallback = window.setTimeout(() => setCanvasReady(true), 450);
+    return () => window.clearTimeout(fallback);
+  }, []);
+
+  // Lock page scroll while full-screen and refresh Excalidraw viewport offsets after layout changes.
+  useEffect(() => {
+    if (isFullscreen) {
+      const prevOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      const raf = window.requestAnimationFrame(() => {
+        apiRef.current?.refresh();
+      });
+      return () => {
+        window.cancelAnimationFrame(raf);
+        document.body.style.overflow = prevOverflow;
+      };
+    }
+    const raf = window.requestAnimationFrame(() => {
+      apiRef.current?.refresh();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [isFullscreen]);
+
   const activePreset = activeCardinality ? CROWFOOT_PRESETS.find((p) => p.id === activeCardinality) : null;
 
+  const fullscreenButton = (
+    <Button
+      type="button"
+      size="sm"
+      variant={isFullscreen ? 'primary' : 'secondary'}
+      className="h-8 whitespace-nowrap"
+      onClick={() => setIsFullscreen((prev) => !prev)}
+      aria-label={isFullscreen ? 'Exit full screen diagram editor' : 'Open diagram editor in full screen'}
+      title={isFullscreen ? 'Exit full screen' : 'Expand canvas to full screen'}
+    >
+      {isFullscreen ? (
+        <>
+          <MinimizeIcon />
+          <span>Exit full screen</span>
+        </>
+      ) : (
+        <>
+          <MaximizeIcon />
+          <span>Full screen</span>
+        </>
+      )}
+    </Button>
+  );
+
   return (
-    <div className="space-y-2">
-      {!disabled && (
-        <div className="rounded-lg border border-slate-300 bg-surface px-3 py-2">
+    <div
+      className={isFullscreen ? 'fixed inset-0 z-40 flex flex-col gap-2 bg-slate-50 p-3' : 'space-y-2'}
+      role={isFullscreen ? 'dialog' : undefined}
+      aria-modal={isFullscreen ? true : undefined}
+      aria-label={isFullscreen ? 'Full screen diagram editor' : undefined}
+    >
+      {!disabled ? (
+        <div className="shrink-0 rounded-lg border border-slate-300 bg-surface px-3 py-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="mr-1 text-xs font-semibold tracking-wide text-slate-500 uppercase">ERD Tables:</span>
@@ -349,6 +445,8 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
               >
                 + Link Tables{canvasTables.length >= 2 ? ` (${canvasTables.length})` : ''}
               </Button>
+              <span className="hidden h-5 w-px bg-slate-200 sm:inline-block" aria-hidden="true" />
+              {fullscreenButton}
             </div>
           </div>
 
@@ -371,38 +469,55 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
             </div>
           )}
         </div>
+      ) : (
+        <div className="flex shrink-0 items-center justify-end rounded-lg border border-slate-300 bg-surface px-3 py-1.5">
+          {fullscreenButton}
+        </div>
       )}
 
-      <div className="h-[540px] w-full overflow-hidden rounded-lg border border-slate-300 bg-surface">
-        <Excalidraw
-          excalidrawAPI={(api) => {
-            apiRef.current = api;
-          }}
-          theme={theme}
-          viewModeEnabled={Boolean(disabled)}
-          initialData={{
-            elements: (initialScene?.elements ?? []) as never,
-            appState: (initialScene?.appState ?? {}) as never,
-            files: (initialScene?.files ?? {}) as never,
-            libraryItems: defaultLibraryItems,
-          }}
-          onChange={(elements, appState, files) => {
-            if (disabled) return;
-            const nextScene = sanitizeDiagramScene(
-              elements as readonly Record<string, unknown>[],
-              appState as unknown as Record<string, unknown>,
-              files as unknown as Record<string, unknown>,
-            );
-            latestSceneRef.current = nextScene;
-            const detected = listCanvasErdTables(nextScene.elements);
-            setCanvasTables((prev) =>
-              prev.length === detected.length && prev.every((t, i) => t.id === detected[i]?.id && t.name === detected[i]?.name)
-                ? prev
-                : detected,
-            );
-            scheduleCommit();
-          }}
-        />
+      <div
+        className={`excalidraw-host relative isolate w-full overflow-hidden rounded-lg border border-slate-300 bg-surface dark:bg-[#121212] ${
+          isFullscreen ? 'min-h-0 flex-1' : 'h-[540px]'
+        }`}
+      >
+        {!canvasReady && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-surface text-sm text-slate-500 dark:bg-[#121212]">
+            <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-emerald-600" />
+            <span className="ml-2.5">Preparing diagram canvas…</span>
+          </div>
+        )}
+        <div className={`h-full w-full transition-opacity duration-150 ${canvasReady ? 'opacity-100' : 'opacity-0'}`}>
+          <Excalidraw
+            excalidrawAPI={(api) => {
+              apiRef.current = api;
+              if (!readyScheduledRef.current) {
+                readyScheduledRef.current = true;
+                window.requestAnimationFrame(() => {
+                  window.requestAnimationFrame(() => setCanvasReady(true));
+                });
+              }
+            }}
+            theme={theme}
+            viewModeEnabled={Boolean(disabled)}
+            initialData={initialData}
+            onChange={(elements, appState, files) => {
+              if (disabled) return;
+              const nextScene = sanitizeDiagramScene(
+                elements as readonly Record<string, unknown>[],
+                appState as unknown as Record<string, unknown>,
+                files as unknown as Record<string, unknown>,
+              );
+              latestSceneRef.current = nextScene;
+              const detected = listCanvasErdTables(nextScene.elements);
+              setCanvasTables((prev) =>
+                prev.length === detected.length && prev.every((t, i) => t.id === detected[i]?.id && t.name === detected[i]?.name)
+                  ? prev
+                  : detected,
+              );
+              scheduleCommit();
+            }}
+          />
+        </div>
       </div>
 
       {/* Add ERD / Star Schema Table Modal */}

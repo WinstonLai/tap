@@ -51,7 +51,11 @@ export default function WelcomePage() {
     <div className="min-h-screen">
       <CandidateHeader
         subtitle={assessment?.cycle_name}
-        right={<Button variant="ghost" onClick={() => signOut()}>Sign out</Button>}
+        right={
+          <Button variant="secondary" size="sm" className="h-8 whitespace-nowrap" onClick={() => signOut()}>
+            Sign out
+          </Button>
+        }
       />
       <main className="mx-auto grid max-w-6xl gap-6 px-4 py-8 lg:grid-cols-[1fr_340px]">
         <section className="rounded-xl border border-slate-200 bg-surface p-6 shadow-sm">

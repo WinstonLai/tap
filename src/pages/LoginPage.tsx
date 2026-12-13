@@ -1,10 +1,12 @@
 import { useState, type FormEvent } from 'react';
 import { errorMessage, isSupabaseConfigured, supabase } from '../lib/supabase';
+import { toggleTheme, useTheme } from '../lib/theme';
 import BrandMark from '../components/BrandMark';
 import LoginBackdrop from '../components/LoginBackdrop';
 import { Alert, Button } from '../components/ui';
 
 export default function LoginPage() {
+  const theme = useTheme();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -33,14 +35,18 @@ export default function LoginPage() {
     <LoginBackdrop>
       <div className="mb-6 text-center">
         <BrandMark
-          className="mx-auto mb-3 h-14 w-14 shadow-[0_0_32px_rgba(52,211,153,0.35)]"
+          className="mx-auto mb-3 h-14 w-14 shadow-[0_10px_28px_rgba(5,150,105,0.22)] dark:shadow-[0_0_32px_rgba(52,211,153,0.35)]"
           animated
         />
-        <h1 className="text-2xl font-bold tracking-tight text-white">Healthy 365 Tech Assessment</h1>
-        <p className="mt-1 text-sm text-white/75">HPB CDOO Data Engineering Assessment Portal</p>
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          Healthy 365 Tech Assessment
+        </h1>
+        <p className="mt-1 text-sm text-slate-600 dark:text-white/75">
+          HPB CDOO Data Engineering Assessment Portal
+        </p>
       </div>
 
-      <div className="rounded-2xl border border-white/15 bg-surface/95 p-6 text-slate-800 shadow-[0_24px_80px_-16px_rgba(0,0,0,0.65)] ring-1 ring-emerald-300/15 backdrop-blur-xl">
+      <div className="rounded-2xl border border-emerald-900/10 bg-surface/90 p-6 text-slate-800 shadow-[0_20px_60px_-15px_rgba(15,23,42,0.14)] ring-1 ring-emerald-500/10 backdrop-blur-xl dark:border-white/15 dark:bg-surface/95 dark:shadow-[0_24px_80px_-16px_rgba(0,0,0,0.65)] dark:ring-emerald-300/15">
         {!isSupabaseConfigured && (
           <div className="mb-4">
             <Alert tone="amber">
@@ -95,6 +101,18 @@ export default function LoginPage() {
         <p className="mt-4 text-center text-xs text-slate-500">
           Candidate accounts are issued by the hiring team. Contact your recruiter if you need a password reset.
         </p>
+      </div>
+
+      <div className="mt-5 flex justify-center">
+        <button
+          type="button"
+          onClick={() => toggleTheme()}
+          aria-label="Toggle color theme"
+          title="Switch light or dark theme"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-900/10 bg-white/75 px-3 text-xs font-medium text-slate-700 shadow-sm backdrop-blur-md transition hover:bg-white dark:border-white/15 dark:bg-white/[0.08] dark:text-white/85 dark:hover:bg-white/[0.14]"
+        >
+          {theme === 'dark' ? '☀ Switch to light mode' : '☾ Switch to dark mode'}
+        </button>
       </div>
     </LoginBackdrop>
   );

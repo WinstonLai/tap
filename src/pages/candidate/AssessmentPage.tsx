@@ -13,7 +13,8 @@ import RichTextEditor from '../../components/RichTextEditor';
 import CodeEditor from '../../components/CodeEditor';
 import { Alert, Badge, Button, Markdown, Modal, Spinner } from '../../components/ui';
 
-const DiagramEditor = lazy(() => import('../../components/DiagramEditor'));
+const loadDiagramEditor = () => import('../../components/DiagramEditor');
+const DiagramEditor = lazy(loadDiagramEditor);
 
 export default function AssessmentPage() {
   const { candidate, refreshCandidate, signOut } = useAuth();
@@ -83,6 +84,15 @@ export default function AssessmentPage() {
     };
   }, [candidate?.id, candidate?.assessment_id]);
 
+  // Warm the lazy Excalidraw bundle in the background if this assessment includes a diagram question.
+  useEffect(() => {
+    if (!questions.some((q) => q.answer_type === 'diagram_plus_text')) return;
+    const id = window.setTimeout(() => {
+      void loadDiagramEditor();
+    }, 250);
+    return () => window.clearTimeout(id);
+  }, [questions]);
+
   const currentQ = useMemo(() => questions.find((q) => q.id === activeId) ?? questions[0] ?? null, [questions, activeId]);
   const currentIdx = currentQ ? questions.findIndex((q) => q.id === currentQ.id) : -1;
 
@@ -148,6 +158,15 @@ export default function AssessmentPage() {
             ? 'Offline / retrying…'
             : 'Autosave ready';
 
+  const saveChipTone =
+    saveStatus === 'permanent_error'
+      ? 'border-rose-200 bg-rose-50 text-rose-800 dark:text-rose-300'
+      : saveStatus === 'error'
+        ? 'border-amber-200 bg-amber-50 text-amber-800 dark:text-amber-300'
+        : saveStatus === 'saved'
+          ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:text-emerald-300'
+          : 'border-slate-200 bg-slate-100 text-slate-700';
+
   if (loading) {
     return (
       <div className="min-h-screen">
@@ -165,30 +184,40 @@ export default function AssessmentPage() {
         subtitle={assessment ? `${assessment.cycle_name} · ${assessment.title}` : undefined}
         right={
           <div className="flex items-center gap-2">
-            <span className="hidden rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs text-slate-700 sm:inline-block">
+            <span className="hidden h-8 items-center whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 font-mono text-xs text-slate-700 sm:inline-flex">
               {isPaused ? 'Paused' : 'Active'}: {formatDuration(activeSeconds)}
             </span>
-            <Badge
-              tone={
-                saveStatus === 'permanent_error'
-                  ? 'rose'
-                  : saveStatus === 'error'
-                    ? 'amber'
-                    : saveStatus === 'saved'
-                      ? 'emerald'
-                      : 'slate'
-              }
+            <span
+              className={`inline-flex h-8 items-center whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium ${saveChipTone}`}
             >
               {saveLabel}
-            </Badge>
-            <Button variant="secondary" size="sm" onClick={() => navigate('/')} disabled={savingExit}>
+            </span>
+            <span className="hidden h-5 w-px bg-slate-200 sm:block" aria-hidden="true" />
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-8 whitespace-nowrap"
+              onClick={() => navigate('/')}
+              disabled={savingExit}
+            >
               Overview
             </Button>
-            <Button variant="secondary" size="sm" onClick={handleSaveAndExit} disabled={savingExit}>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-8 whitespace-nowrap"
+              onClick={handleSaveAndExit}
+              disabled={savingExit}
+            >
               {savingExit ? 'Saving…' : 'Save & exit'}
             </Button>
-            <Button size="sm" onClick={() => setSubmitModalOpen(true)} disabled={hasPermanentError}>
-              Review & submit
+            <Button
+              size="sm"
+              className="h-8 whitespace-nowrap"
+              onClick={() => setSubmitModalOpen(true)}
+              disabled={hasPermanentError}
+            >
+              Review &amp; submit
             </Button>
           </div>
         }
@@ -323,7 +352,16 @@ export default function AssessmentPage() {
                       <label className="mb-2 block text-sm font-medium text-slate-700">
                         Diagram Canvas (ERD / Star Schema)
                       </label>
-                      <Suspense fallback={<Spinner label="Loading Excalidraw diagram canvas…" />}>
+                      <Suspense
+                        fallback={
+                          <div className="space-y-2">
+                            <div className="h-[46px] rounded-lg border border-slate-300 bg-surface" />
+                            <div className="flex h-[540px] w-full items-center justify-center rounded-lg border border-slate-300 bg-surface dark:bg-[#121212]">
+                              <Spinner label="Loading diagram canvas…" />
+                            </div>
+                          </div>
+                        }
+                      >
                         <DiagramEditor
                           key={`${currentQ.id}-diagram`}
                           initialScene={answers[currentQ.id]?.diagram_scene ?? null}
