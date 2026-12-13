@@ -5,15 +5,17 @@ import {
   buildDefaultErdLibrarySkeletons,
   buildErdTableSkeletons,
   CROWFOOT_PRESETS,
+  ERD_TABLE_STYLES,
   findNextTablePosition,
   formatErdColumnLine,
+  formatErdFieldLine,
   listCanvasErdTables,
   parseColumnsText,
 } from './erdShapes';
 import { extractDiagramText } from './marking';
 
 describe('ERD table & Crow’s Foot diagram builders', () => {
-  it('builds grouped ERD table skeletons whose labels are readable by auto-marking', () => {
+  it('builds sharp-cornered two-column ERD table skeletons readable by auto-marking', () => {
     const built = buildErdTableSkeletons(
       {
         name: 'fact_daily_activity',
@@ -28,8 +30,53 @@ describe('ERD table & Crow’s Foot diagram builders', () => {
       't1',
     );
 
-    expect(built.skeletons).toHaveLength(4);
+    // card + header + title + vertical col divider + horizontal PK divider + pk keys + pk fields + attr keys + attr fields
+    expect(built.skeletons).toHaveLength(9);
     expect(built.skeletons.every((s) => Array.isArray(s.groupIds) && s.groupIds.includes('t1-grp'))).toBe(true);
+
+    const byId = new Map(built.skeletons.map((s) => [s.id, s as Record<string, unknown>]));
+
+    // Outer container & header are perfect rectangles with no rounded corners and solid header fill
+    const card = byId.get('t1-card')!;
+    const header = byId.get('t1-hdr')!;
+    const title = byId.get('t1-title')!;
+    expect(card).toMatchObject({ type: 'rectangle', roundness: null, roughness: 0, fillStyle: 'solid' });
+    expect(header).toMatchObject({
+      type: 'rectangle',
+      roundness: null,
+      roughness: 0,
+      fillStyle: 'solid',
+      backgroundColor: ERD_TABLE_STYLES.fact.headerBg,
+    });
+    expect(title).toMatchObject({
+      type: 'text',
+      text: 'FACT · fact_daily_activity',
+      strokeColor: '#ffffff',
+      textAlign: 'center',
+      verticalAlign: 'middle',
+    });
+
+    // Standalone PK/FK column divider & horizontal PK separator line
+    const colDivider = byId.get('t1-col-div')!;
+    const pkDivider = byId.get('t1-pk-div')!;
+    expect(colDivider).toMatchObject({ type: 'line', width: 0, roundness: null, roughness: 0 });
+    expect(pkDivider).toMatchObject({ type: 'line', width: built.width, height: 0, roundness: null, roughness: 0 });
+    expect(Number(colDivider.x)).toBeGreaterThan(100);
+    expect(Number(colDivider.x)).toBeLessThan(100 + built.width);
+
+    // Keys and field names are placed in separate aligned columns
+    const pkKeys = byId.get('t1-pk-keys')!;
+    const pkFields = byId.get('t1-pk-fields')!;
+    const attrKeys = byId.get('t1-attr-keys')!;
+    const attrFields = byId.get('t1-attr-fields')!;
+    expect(pkKeys).toMatchObject({ text: 'PK', textAlign: 'center', y: pkFields.y, lineHeight: pkFields.lineHeight });
+    expect(pkFields).toMatchObject({ text: 'activity_fact_id : BIGINT', textAlign: 'left' });
+    expect(Number(pkKeys.x)).toBeLessThan(Number(colDivider.x));
+    expect(Number(pkFields.x)).toBeGreaterThan(Number(colDivider.x));
+    expect(attrKeys).toMatchObject({ text: 'FK', textAlign: 'center', y: attrFields.y, lineHeight: attrFields.lineHeight });
+    expect(attrFields).toMatchObject({ text: 'user_sk : INT\nmvpa_mins : INT', textAlign: 'left' });
+    expect(Number(attrKeys.x)).toBeLessThan(Number(colDivider.x));
+    expect(Number(attrFields.x)).toBeGreaterThan(Number(colDivider.x));
 
     const tables = listCanvasErdTables(built.skeletons as unknown as Record<string, unknown>[]);
     expect(tables).toHaveLength(1);
@@ -38,9 +85,68 @@ describe('ERD table & Crow’s Foot diagram builders', () => {
     // Confirm keyword rubric marking extracts the table title, PK/FK tags, and columns
     const extracted = extractDiagramText({ elements: built.skeletons as unknown as Record<string, unknown>[] });
     expect(extracted).toContain('FACT · fact_daily_activity');
-    expect(extracted).toContain('[PK]');
+    expect(extracted).toMatch(/\bPK\b/);
+    expect(extracted).toMatch(/\bFK\b/);
     expect(extracted).toContain('user_sk : INT');
     expect(extracted).toContain('mvpa_mins : INT');
+  });
+
+  it('handles tables without FKs, mid-list FKs, composite PK/FK keys, and PK-only tables', () => {
+    // No FKs: vertical divider remains, no empty attr-keys element emitted
+    const noFk = buildErdTableSkeletons(
+      {
+        name: 'Coverage',
+        kind: 'entity',
+        columns: [
+          { key: 'PK', name: 'ID' },
+          { key: '', name: 'CoverageName' },
+          { key: '', name: 'Code' },
+        ],
+      },
+      { x: 0, y: 0 },
+      'cov',
+    );
+    const covIds = noFk.skeletons.map((s) => s.id);
+    expect(covIds).toContain('cov-col-div');
+    expect(covIds).toContain('cov-pk-div');
+    expect(covIds).not.toContain('cov-attr-keys');
+    const covFields = noFk.skeletons.find((s) => s.id === 'cov-attr-fields') as Record<string, unknown>;
+    expect(covFields.text).toBe('CoverageName\nCode');
+
+    // Non-key attribute before FK preserves vertical row alignment
+    const midFk = buildErdTableSkeletons(
+      {
+        name: 'Policy',
+        kind: 'entity',
+        columns: [
+          { key: 'PK', name: 'id' },
+          { key: '', name: 'status' },
+          { key: 'FK', name: 'customer_id' },
+          { key: '', name: 'created_at' },
+        ],
+      },
+      { x: 0, y: 0 },
+      'pol',
+    );
+    const midAttrKeys = midFk.skeletons.find((s) => s.id === 'pol-attr-keys') as Record<string, unknown>;
+    expect(midAttrKeys.text).toBe(' \nFK');
+
+    // Composite PK, FK widens the standalone key column and omits PK divider when no non-PK rows exist
+    const composite = buildErdTableSkeletons(
+      {
+        name: 'Policy_Coverage',
+        kind: 'entity',
+        columns: [
+          { key: 'PK, FK', name: 'Policy_ID' },
+          { key: 'PK, FK', name: 'Coverage_ID' },
+        ],
+      },
+      { x: 0, y: 0 },
+      'comp',
+    );
+    const compColDiv = composite.skeletons.find((s) => s.id === 'comp-col-div') as Record<string, unknown>;
+    expect(compColDiv.x).toBe(64);
+    expect(composite.skeletons.some((s) => s.id === 'comp-pk-div')).toBe(false);
   });
 
   it('auto-places new tables in non-overlapping grid slots', () => {
@@ -59,14 +165,18 @@ describe('ERD table & Crow’s Foot diagram builders', () => {
       PK user_id VARCHAR
       PK, FK activity_date : DATE
       [FK] device_id VARCHAR(64)
+      FK1 policy_id BIGINT
       step_count INT
     `);
     expect(parsed).toEqual([
       { key: 'PK', name: 'user_id', type: 'VARCHAR' },
       { key: 'PK, FK', name: 'activity_date', type: 'DATE' },
       { key: 'FK', name: 'device_id', type: 'VARCHAR(64)' },
+      { key: 'FK', name: 'policy_id', type: 'BIGINT' },
       { key: '', name: 'step_count', type: 'INT' },
     ]);
+    expect(formatErdFieldLine(parsed[0])).toBe('user_id : VARCHAR');
+    expect(formatErdFieldLine({ key: 'PK', name: 'ID' })).toBe('ID');
     expect(formatErdColumnLine(parsed[0])).toBe('[PK]    user_id : VARCHAR');
   });
 
@@ -122,5 +232,14 @@ describe('ERD table & Crow’s Foot diagram builders', () => {
       'erd-lib-mn',
     ]);
     expect(lib.every((i) => i.skeletons.length > 0)).toBe(true);
+
+    // Every library table template uses sharp rectangles (roundness: null) and a standalone key column
+    for (const tableId of ['erd-lib-entity', 'erd-lib-fact', 'erd-lib-dim']) {
+      const item = lib.find((i) => i.id === tableId)!;
+      const rects = item.skeletons.filter((s) => s.type === 'rectangle') as Array<Record<string, unknown>>;
+      expect(rects.length).toBe(2);
+      expect(rects.every((r) => r.roundness === null && r.roughness === 0)).toBe(true);
+      expect(item.skeletons.some((s) => s.type === 'line' && s.id?.endsWith('-col-div'))).toBe(true);
+    }
   });
 });

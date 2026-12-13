@@ -3,7 +3,7 @@
 // using standard Excalidraw elements so text stays readable by auto-marking & PNG snapshots.
 
 import type { ExcalidrawElementSkeleton } from '@excalidraw/excalidraw/data/transform';
-import type { Arrowhead } from '@excalidraw/excalidraw/element/types';
+import type { Arrowhead, ExcalidrawTextElement } from '@excalidraw/excalidraw/element/types';
 
 export type ErdTableKind = 'entity' | 'fact' | 'dimension';
 export type ErdKeyKind = '' | 'PK' | 'FK' | 'PK, FK';
@@ -87,23 +87,23 @@ export const ERD_TABLE_STYLES: Record<
   entity: {
     label: 'Entity Table',
     headerPrefix: '',
-    headerBg: '#d1fae5',
-    border: '#047857',
-    headerText: '#064e3b',
+    headerBg: '#2d343c',
+    border: '#2d343c',
+    headerText: '#ffffff',
   },
   fact: {
     label: 'Fact Table',
     headerPrefix: 'FACT · ',
-    headerBg: '#e0e7ff',
-    border: '#4338ca',
-    headerText: '#1e1b4b',
+    headerBg: '#312e81',
+    border: '#312e81',
+    headerText: '#ffffff',
   },
   dimension: {
     label: 'Dimension Table',
     headerPrefix: 'DIM · ',
-    headerBg: '#e0f2fe',
-    border: '#0369a1',
-    headerText: '#0c4a6e',
+    headerBg: '#0c4a6e',
+    border: '#0c4a6e',
+    headerText: '#ffffff',
   },
 };
 
@@ -134,11 +134,16 @@ export function defaultColumnsForKind(kind: ErdTableKind): ErdColumn[] {
   ];
 }
 
-export function formatErdColumnLine(col: ErdColumn): string {
+export function formatErdFieldLine(col: ErdColumn): string {
   const name = col.name.trim();
   const type = (col.type ?? '').trim();
+  return type ? `${name} : ${type}` : name;
+}
+
+export function formatErdColumnLine(col: ErdColumn): string {
+  const field = formatErdFieldLine(col);
   const keyTag = col.key ? `[${col.key}]`.padEnd(8, ' ') : '        ';
-  return type ? `${keyTag}${name} : ${type}` : `${keyTag}${name}`;
+  return `${keyTag}${field}`;
 }
 
 /** Parses quick multiline text like `PK user_id VARCHAR` or `FK device_id : VARCHAR` into structured columns. */
@@ -149,7 +154,7 @@ export function parseColumnsText(raw: string): ErdColumn[] {
     if (!line) continue;
     let rest = line;
     let key: ErdKeyKind = '';
-    const keyMatch = rest.match(/^\[?(PK\s*,\s*FK|FK\s*,\s*PK|PK|FK)\]?[\s:]+(.+)$/i);
+    const keyMatch = rest.match(/^\[?(PK\s*,\s*FK\d*|FK\d*\s*,\s*PK|PK|FK\d*)\]?[\s:]+(.+)$/i);
     if (keyMatch) {
       const k = keyMatch[1].toUpperCase().replace(/\s+/g, '');
       key = k.includes('PK') && k.includes('FK') ? 'PK, FK' : k === 'PK' ? 'PK' : 'FK';
@@ -201,7 +206,23 @@ function makeId(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
-/** Builds grouped Excalidraw element skeletons for a crisp ERD / Star Schema table card. */
+const ERD_FONT_FAMILY = 2; // Helvetica (clean sans-serif)
+const HEADER_FONT_SIZE = 15;
+const BODY_FONT_SIZE = 13;
+const ROW_LINE_HEIGHT = 1.75 as ExcalidrawTextElement['lineHeight'];
+const ROW_HEIGHT_PX = BODY_FONT_SIZE * ROW_LINE_HEIGHT; // 22.75px exact line pitch
+const HEADER_HEIGHT = 36;
+const PK_PAD_Y = 6;
+const ATTR_PAD_Y = 8;
+const FIELD_PAD_X = 12;
+
+/**
+ * Builds grouped Excalidraw element skeletons for a crisp ERD / Star Schema table card:
+ * - Perfect sharp rectangles (no rounded corners)
+ * - Solid-fill dark header bar with centered white entity title
+ * - Two-column table body: standalone PK/FK column on the left, data field names on the right
+ * - Horizontal divider separating PK row(s) from FK & non-key attribute rows
+ */
 export function buildErdTableSkeletons(
   spec: ErdTableSpec,
   pos: { x: number; y: number },
@@ -211,22 +232,33 @@ export function buildErdTableSkeletons(
   const tableName = spec.name.trim() || (spec.kind === 'fact' ? 'fact_table' : spec.kind === 'dimension' ? 'dim_table' : 'entity_table');
   const headerText = `${style.headerPrefix}${tableName}`;
   const validCols = spec.columns.filter((c) => c.name.trim().length > 0);
-  const colLines = validCols.length > 0 ? validCols.map(formatErdColumnLine) : ['[PK]    id : BIGINT'];
+  const effectiveCols: ErdColumn[] = validCols.length > 0 ? validCols : [{ key: 'PK', name: 'id', type: 'BIGINT' }];
 
-  const longestCol = colLines.reduce((max, l) => Math.max(max, l.length), 0);
-  const width = Math.max(240, Math.min(460, Math.max(headerText.length * 10 + 40, longestCol * 8.6 + 36)));
-  const headerHeight = 40;
-  const lineHeight = 22;
-  const bodyPaddingY = 14;
-  const bodyHeight = Math.max(52, colLines.length * lineHeight + bodyPaddingY * 2);
-  const height = headerHeight + bodyHeight;
+  const pkCols = effectiveCols.filter((c) => c.key === 'PK' || c.key === 'PK, FK');
+  const attrCols = effectiveCols.filter((c) => c.key !== 'PK' && c.key !== 'PK, FK');
+
+  const hasWideKey = effectiveCols.some((c) => c.key === 'PK, FK');
+  const keyColWidth = hasWideKey ? 64 : 50;
+  const longestField = effectiveCols.reduce((max, c) => Math.max(max, formatErdFieldLine(c).length), 0);
+  const fieldColWidth = Math.max(170, Math.ceil(longestField * 8.2 + FIELD_PAD_X + 18));
+  const width = Math.max(240, Math.min(480, Math.max(Math.ceil(headerText.length * 9.5 + 36), keyColWidth + fieldColWidth)));
+
+  const pkSectionHeight = pkCols.length > 0 ? Math.round(pkCols.length * ROW_HEIGHT_PX + PK_PAD_Y * 2) : 0;
+  const attrSectionHeight = attrCols.length > 0 ? Math.round(attrCols.length * ROW_HEIGHT_PX + ATTR_PAD_Y * 2) : 0;
+  const bodyHeight = pkSectionHeight + attrSectionHeight;
+  const height = HEADER_HEIGHT + bodyHeight;
 
   const base = idPrefix || makeId('erd');
   const groupId = `${base}-grp`;
   const containerId = `${base}-card`;
   const headerId = `${base}-hdr`;
   const titleId = `${base}-title`;
-  const bodyTextId = `${base}-cols`;
+  const colDividerId = `${base}-col-div`;
+  const pkDividerId = `${base}-pk-div`;
+  const pkKeysId = `${base}-pk-keys`;
+  const pkFieldsId = `${base}-pk-fields`;
+  const attrKeysId = `${base}-attr-keys`;
+  const attrFieldsId = `${base}-attr-fields`;
 
   const skeletons: ExcalidrawElementSkeleton[] = [
     {
@@ -241,7 +273,7 @@ export function buildErdTableSkeletons(
       strokeColor: style.border,
       strokeWidth: 2,
       roughness: 0,
-      roundness: { type: 3 },
+      roundness: null,
       groupIds: [groupId],
       customData: { erdTable: true, tableName, tableKind: spec.kind },
     },
@@ -251,7 +283,7 @@ export function buildErdTableSkeletons(
       x: pos.x,
       y: pos.y,
       width,
-      height: headerHeight,
+      height: HEADER_HEIGHT,
       backgroundColor: style.headerBg,
       fillStyle: 'solid',
       strokeColor: style.border,
@@ -263,28 +295,124 @@ export function buildErdTableSkeletons(
     {
       type: 'text',
       id: titleId,
-      x: pos.x + 14,
-      y: pos.y + 10,
+      x: pos.x + width / 2,
+      y: pos.y + HEADER_HEIGHT / 2,
       text: headerText,
-      fontSize: 16,
-      fontFamily: 2,
+      fontSize: HEADER_FONT_SIZE,
+      fontFamily: ERD_FONT_FAMILY,
       strokeColor: style.headerText,
-      textAlign: 'left',
+      textAlign: 'center',
+      verticalAlign: 'middle',
       groupIds: [groupId],
     },
     {
-      type: 'text',
-      id: bodyTextId,
-      x: pos.x + 14,
-      y: pos.y + headerHeight + bodyPaddingY,
-      text: colLines.join('\n'),
-      fontSize: 13,
-      fontFamily: 3,
-      strokeColor: '#1e293b',
-      textAlign: 'left',
+      type: 'line',
+      id: colDividerId,
+      x: pos.x + keyColWidth,
+      y: pos.y + HEADER_HEIGHT,
+      width: 0,
+      height: bodyHeight,
+      points: [
+        [0, 0],
+        [0, bodyHeight],
+      ],
+      strokeColor: style.border,
+      strokeWidth: 1,
+      roughness: 0,
+      roundness: null,
       groupIds: [groupId],
     },
   ];
+
+  if (pkCols.length > 0 && attrCols.length > 0) {
+    skeletons.push({
+      type: 'line',
+      id: pkDividerId,
+      x: pos.x,
+      y: pos.y + HEADER_HEIGHT + pkSectionHeight,
+      width,
+      height: 0,
+      points: [
+        [0, 0],
+        [width, 0],
+      ],
+      strokeColor: style.border,
+      strokeWidth: 1,
+      roughness: 0,
+      roundness: null,
+      groupIds: [groupId],
+    });
+  }
+
+  if (pkCols.length > 0) {
+    const pkTextY = pos.y + HEADER_HEIGHT + PK_PAD_Y;
+    skeletons.push(
+      {
+        type: 'text',
+        id: pkKeysId,
+        x: pos.x + keyColWidth / 2,
+        y: pkTextY,
+        text: pkCols.map((c) => c.key ?? '').join('\n'),
+        fontSize: BODY_FONT_SIZE,
+        fontFamily: ERD_FONT_FAMILY,
+        lineHeight: ROW_LINE_HEIGHT,
+        strokeColor: '#0f172a',
+        textAlign: 'center',
+        verticalAlign: 'top',
+        groupIds: [groupId],
+      },
+      {
+        type: 'text',
+        id: pkFieldsId,
+        x: pos.x + keyColWidth + FIELD_PAD_X,
+        y: pkTextY,
+        text: pkCols.map(formatErdFieldLine).join('\n'),
+        fontSize: BODY_FONT_SIZE,
+        fontFamily: ERD_FONT_FAMILY,
+        lineHeight: ROW_LINE_HEIGHT,
+        strokeColor: '#0f172a',
+        textAlign: 'left',
+        verticalAlign: 'top',
+        groupIds: [groupId],
+      },
+    );
+  }
+
+  if (attrCols.length > 0) {
+    const attrTextY = pos.y + HEADER_HEIGHT + pkSectionHeight + ATTR_PAD_Y;
+    const lastKeyIdx = attrCols.reduce((last, c, i) => (c.key ? i : last), -1);
+    if (lastKeyIdx >= 0) {
+      const attrKeyLines = attrCols.slice(0, lastKeyIdx + 1).map((c) => c.key || ' ');
+      skeletons.push({
+        type: 'text',
+        id: attrKeysId,
+        x: pos.x + keyColWidth / 2,
+        y: attrTextY,
+        text: attrKeyLines.join('\n'),
+        fontSize: BODY_FONT_SIZE,
+        fontFamily: ERD_FONT_FAMILY,
+        lineHeight: ROW_LINE_HEIGHT,
+        strokeColor: '#0f172a',
+        textAlign: 'center',
+        verticalAlign: 'top',
+        groupIds: [groupId],
+      });
+    }
+    skeletons.push({
+      type: 'text',
+      id: attrFieldsId,
+      x: pos.x + keyColWidth + FIELD_PAD_X,
+      y: attrTextY,
+      text: attrCols.map(formatErdFieldLine).join('\n'),
+      fontSize: BODY_FONT_SIZE,
+      fontFamily: ERD_FONT_FAMILY,
+      lineHeight: ROW_LINE_HEIGHT,
+      strokeColor: '#1e293b',
+      textAlign: 'left',
+      verticalAlign: 'top',
+      groupIds: [groupId],
+    });
+  }
 
   return { groupId, containerId, width, height, skeletons };
 }
@@ -434,7 +562,16 @@ export function buildDefaultErdLibrarySkeletons(): Array<{
       id: 'erd-lib-entity',
       name: 'ERD Entity Table',
       skeletons: buildErdTableSkeletons(
-        { name: 'entity_table', kind: 'entity', columns: defaultColumnsForKind('entity') },
+        {
+          name: 'entity_table',
+          kind: 'entity',
+          columns: [
+            { key: 'PK', name: 'id', type: 'BIGINT' },
+            { key: 'FK', name: 'user_id', type: 'VARCHAR' },
+            { key: '', name: 'name', type: 'VARCHAR' },
+            { key: '', name: 'created_at', type: 'TIMESTAMP' },
+          ],
+        },
         { x: 0, y: 0 },
         'lib-entity',
       ).skeletons,
