@@ -319,9 +319,20 @@ describe('UI theme isolation and WCAG AA contrast checks', () => {
   });
 
   it('confines Excalidraw loading overlay inside a positioned host and provides full-screen toggle controls', () => {
-    const src = readFileSync(resolve('src/components/DiagramEditor.tsx'), 'utf8');
-    expect(src).toContain('excalidraw-host relative isolate');
-    expect(src).toContain('Exit full screen');
-    expect(src).toContain('Full screen');
+    const editorSrc = readFileSync(resolve('src/components/DiagramEditor.tsx'), 'utf8');
+    expect(editorSrc).toContain('excalidraw-host relative isolate');
+    expect(editorSrc).toContain('Exit full screen');
+    expect(editorSrc).toContain('Full screen');
+
+    const viewerSrc = readFileSync(resolve('src/components/DiagramViewerModal.tsx'), 'utf8');
+    expect(viewerSrc).toContain('excalidraw-host relative isolate');
+    expect(viewerSrc).toContain('viewModeEnabled={true}');
+    expect(viewerSrc).toContain('onLinkOpen=');
+    expect(viewerSrc).not.toContain('onChange=');
+    expect(viewerSrc).toContain('Exit full screen');
+
+    const reviewSrc = readFileSync(resolve('src/pages/admin/ReviewPage.tsx'), 'utf8');
+    expect(reviewSrc).toContain('DiagramViewerModal');
+    expect(reviewSrc).toContain('Full screen');
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { saveAs } from 'file-saver';
 import { errorMessage, supabase } from '../../lib/supabase';
@@ -7,10 +7,25 @@ import type { Answer, AnswerKey, Assessment, Candidate, Mark, Question } from '.
 import { elapsedSeconds, formatDateTime, formatDuration } from '../../lib/format';
 import { computeAutoMarks, effectiveScore, sectionTotals } from '../../lib/marking';
 import { renderAnswerHtml } from '../../lib/answerHtml';
+import { hasDiagramContent } from '../../lib/diagramScene';
 import { renderSceneToPng } from '../../lib/diagramSnapshot';
 import { buildCandidateReportBlob } from '../../lib/exportDocx';
 import AdminHeader from './AdminHeader';
 import { Alert, Badge, Button, Markdown, Modal, Spinner } from '../../components/ui';
+
+const loadDiagramViewerModal = () => import('../../components/DiagramViewerModal');
+const DiagramViewerModal = lazy(loadDiagramViewerModal);
+
+function MaximizeIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+      <path d="M15 3h6v6" />
+      <path d="M9 21H3v-6" />
+      <path d="M21 3l-7 7" />
+      <path d="M3 21l7-7" />
+    </svg>
+  );
+}
 
 export default function ReviewPage() {
   const { candidateId } = useParams();
@@ -31,6 +46,7 @@ export default function ReviewPage() {
   const [includeRubric, setIncludeRubric] = useState(true);
   const [includeModelAnswers, setIncludeModelAnswers] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [viewingDiagramQId, setViewingDiagramQId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!candidateId) return;
@@ -103,6 +119,22 @@ export default function ReviewPage() {
   }, [candidateId]);
 
   const totals = useMemo(() => sectionTotals(questions, marks), [questions, marks]);
+
+  // Warm the interactive diagram viewer chunk in the background when any answer includes a diagram.
+  useEffect(() => {
+    const hasAnyDiagram = Object.values(answers).some((a) => hasDiagramContent(a?.diagram_scene));
+    if (!hasAnyDiagram) return;
+    const id = window.setTimeout(() => {
+      void loadDiagramViewerModal();
+    }, 250);
+    return () => window.clearTimeout(id);
+  }, [answers]);
+
+  const viewingQuestion = useMemo(
+    () => (viewingDiagramQId ? questions.find((q) => q.id === viewingDiagramQId) ?? null : null),
+    [viewingDiagramQId, questions],
+  );
+  const viewingScene = viewingQuestion ? answers[viewingQuestion.id]?.diagram_scene ?? null : null;
 
   const handleRecalculate = async () => {
     if (!candidate) return;
@@ -243,6 +275,7 @@ export default function ReviewPage() {
                 const eff = effectiveScore(mark);
                 const renderedHtml = renderAnswerHtml(ans?.rich_text_json);
                 const diagImg = renderedDiagrams[q.id];
+                const hasDiagram = hasDiagramContent(ans?.diagram_scene);
 
                 return (
                   <section key={q.id} className="rounded-xl border border-slate-200 bg-surface p-6 shadow-sm">
@@ -278,9 +311,50 @@ export default function ReviewPage() {
                             </pre>
                           </div>
                         )}
-                        {diagImg && (
-                          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white p-2">
-                            <img src={diagImg} alt={`${q.id} diagram`} className="max-h-96 w-full object-contain" />
+                        {(diagImg || hasDiagram) && (
+                          <div className="overflow-hidden rounded-lg border border-slate-200 bg-surface">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5">
+                              <span className="text-xs font-medium text-slate-600">Candidate Diagram</span>
+                              {hasDiagram && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="secondary"
+                                  className="h-7 whitespace-nowrap"
+                                  onClick={() => setViewingDiagramQId(q.id)}
+                                  aria-label={`Open ${q.id} diagram in full screen interactive view`}
+                                  title="Inspect diagram in full screen (pan & zoom)"
+                                >
+                                  <MaximizeIcon />
+                                  <span>Full screen</span>
+                                </Button>
+                              )}
+                            </div>
+                            {diagImg ? (
+                              <button
+                                type="button"
+                                onClick={() => hasDiagram && setViewingDiagramQId(q.id)}
+                                disabled={!hasDiagram}
+                                className="group relative block w-full cursor-zoom-in bg-white p-2 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 disabled:cursor-default"
+                                aria-label={`Inspect ${q.id} diagram in full screen interactive view`}
+                                title="Click to open interactive full-screen view (pan & zoom)"
+                              >
+                                <img src={diagImg} alt={`${q.id} diagram`} className="max-h-96 w-full object-contain" />
+                                {hasDiagram && (
+                                  <span className="pointer-events-none absolute right-3 bottom-3 rounded-md bg-slate-900/80 px-2.5 py-1 text-xs font-medium text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                                    Click to pan &amp; zoom in full screen
+                                  </span>
+                                )}
+                              </button>
+                            ) : (
+                              <div className="flex flex-wrap items-center justify-between gap-3 bg-surface p-4 text-sm text-slate-600">
+                                <span>Interactive diagram available (thumbnail preview unavailable).</span>
+                                <Button type="button" size="sm" onClick={() => setViewingDiagramQId(q.id)}>
+                                  <MaximizeIcon />
+                                  <span>Open interactive view</span>
+                                </Button>
+                              </div>
+                            )}
                           </div>
                         )}
                         {renderedHtml ? (
@@ -289,7 +363,7 @@ export default function ReviewPage() {
                             dangerouslySetInnerHTML={{ __html: renderedHtml }}
                           />
                         ) : (
-                          !ans?.code?.trim() && !diagImg && (
+                          !ans?.code?.trim() && !diagImg && !hasDiagram && (
                             <p className="italic text-sm text-slate-500">No answer submitted.</p>
                           )
                         )}
@@ -347,6 +421,28 @@ export default function ReviewPage() {
           </>
         )}
       </main>
+
+      {viewingQuestion && viewingScene && hasDiagramContent(viewingScene) && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[1px]">
+              <div className="rounded-xl border border-slate-200 bg-surface-raised px-6 py-4 shadow-xl">
+                <Spinner label="Opening full-screen interactive diagram…" />
+              </div>
+            </div>
+          }
+        >
+          <DiagramViewerModal
+            key={viewingQuestion.id}
+            scene={viewingScene}
+            title={`${viewingQuestion.id}. ${viewingQuestion.title}`}
+            subtitle={candidate ? candidate.full_name || candidate.email : undefined}
+            modelAnswerMd={keys[viewingQuestion.id]?.model_answer_md ?? null}
+            rubricHits={marks[viewingQuestion.id]?.rubric_hits ?? null}
+            onClose={() => setViewingDiagramQId(null)}
+          />
+        </Suspense>
+      )}
 
       <Modal open={exportOpen} title="Export Candidate Word Report" onClose={() => setExportOpen(false)}>
         <div className="space-y-3 text-sm">
