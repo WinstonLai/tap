@@ -1,5 +1,5 @@
 import { useAuth } from '../../lib/auth';
-import { elapsedSeconds, formatDateTime, formatDuration } from '../../lib/format';
+import { elapsedSeconds, formatDateTimeSgt, formatDuration } from '../../lib/format';
 import CandidateHeader from '../../components/CandidateHeader';
 import { Button } from '../../components/ui';
 
@@ -32,7 +32,7 @@ export default function SubmittedPage() {
           <dl className="mt-6 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-4 text-left text-sm">
             <div className="flex justify-between">
               <dt className="text-slate-500">Submitted at</dt>
-              <dd className="font-medium">{formatDateTime(candidate.submitted_at)}</dd>
+              <dd className="font-medium">{formatDateTimeSgt(candidate.submitted_at)}</dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-slate-500">Active time</dt>

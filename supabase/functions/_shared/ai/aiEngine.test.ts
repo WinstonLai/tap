@@ -5,7 +5,7 @@ import { checkRegexSafety, normalizeGeneratedPayload, validateGeneratedAssessmen
 import { isHealthy365ModuleId } from './healthy365Domain';
 import { buildMockVariationPayload } from './mockVariation';
 import { buildZip } from './zipBuilder';
-import { callLlmJson, DEFAULT_MODELS, extractJsonObject } from './llmProviders';
+import { callLlmJson, DEFAULT_MODELS, extractJsonObject, LlmTimeoutError } from './llmProviders';
 import { ASSESSMENT_JSON_SCHEMA, buildMarkBlueprint, buildVariationPrompt } from './promptBuilder';
 
 describe('Healthy 365 AI & Synthetic Data Engine', () => {
@@ -427,5 +427,43 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
     const actualOverlaps = [...activeByKey.values()].reduce((s, n) => s + Math.max(0, n - 1), 0);
     const manifestOverlaps = syn.anomalyManifest.find((m) => m.code === 'overlapping_active_goals')?.injectedCount ?? 0;
     expect(manifestOverlaps).toBe(actualOverlaps);
+  });
+
+  it('uses current Anthropic default model and enforces shared deadlineMs budget across Gemini fallbacks', async () => {
+    expect(DEFAULT_MODELS.anthropic).toBe('claude-sonnet-5-5');
+
+    // Low remaining budget (< 15s) rejects immediately with LlmTimeoutError without calling fetch
+    let called = 0;
+    const neverFetch = (async () => {
+      called += 1;
+      return new Response('{}');
+    }) as typeof fetch;
+
+    await expect(
+      callLlmJson(
+        { provider: 'gemini', apiKey: 'k', deadlineMs: Date.now() + 5_000 },
+        'sys',
+        'usr',
+        neverFetch,
+      ),
+    ).rejects.toBeInstanceOf(LlmTimeoutError);
+    expect(called).toBe(0);
+
+    // disableFallbacks prevents trying secondary Gemini models on 503
+    const modelsHit: string[] = [];
+    const always503 = (async (url: string | URL | Request) => {
+      modelsHit.push(String(url));
+      return new Response('overloaded', { status: 503 });
+    }) as typeof fetch;
+
+    await expect(
+      callLlmJson(
+        { provider: 'gemini', apiKey: 'k', disableFallbacks: true, deadlineMs: Date.now() + 60_000 },
+        'sys',
+        'usr',
+        always503,
+      ),
+    ).rejects.toThrow(/503/);
+    expect(modelsHit).toHaveLength(1);
   });
 });

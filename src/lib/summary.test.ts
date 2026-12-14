@@ -69,7 +69,8 @@ describe('summary & csv', () => {
       },
     };
 
-    const { rows } = rankSummary(candidates, { a1: questions }, marks, { a1: assessment });
+    const { rows, isCrossVariation } = rankSummary(candidates, { a1: questions }, marks, { a1: assessment });
+    expect(isCrossVariation).toBe(false);
     expect(rows[0].rank).toBe(1);
     expect(rows[1].rank).toBe(1); // tied at 85
     expect(rows[2].rank).toBeNull(); // in_progress never competes
@@ -79,5 +80,50 @@ describe('summary & csv', () => {
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain("'=Alice");
     expect(csv).toContain('not marked');
+  });
+
+  it('tie-breaks on server elapsed time (not suppressible active_seconds) and suppresses rank across multiple variations', () => {
+    const fastElapsedSlowActive: Candidate = {
+      ...mkCand('c-fast', 'Fast Elapsed', 'submitted', 3600),
+      started_at: '2026-10-05T01:00:00Z',
+      submitted_at: '2026-10-05T01:30:00Z', // 30m elapsed
+    };
+    const slowElapsedZeroActive: Candidate = {
+      ...mkCand('c-slow', 'Zero Heartbeat', 'submitted', 0),
+      started_at: '2026-10-05T01:00:00Z',
+      submitted_at: '2026-10-05T03:00:00Z', // 2h elapsed
+    };
+    const tieMarks: Record<string, Record<string, Mark>> = {
+      'c-fast': {
+        A1: { candidate_id: 'c-fast', assessment_id: 'a1', question_id: 'A1', auto_score: 50, rubric_hits: null, final_score: null, reviewer_comment: null, reviewed_by: null, reviewed_at: null },
+      },
+      'c-slow': {
+        A1: { candidate_id: 'c-slow', assessment_id: 'a1', question_id: 'A1', auto_score: 50, rubric_hits: null, final_score: null, reviewer_comment: null, reviewed_by: null, reviewed_at: null },
+      },
+    };
+    const single = rankSummary([slowElapsedZeroActive, fastElapsedSlowActive], { a1: questions }, tieMarks, { a1: assessment });
+    expect(single.isCrossVariation).toBe(false);
+    expect(single.rows[0].candidate.id).toBe('c-fast');
+    expect(single.rows[0].rank).toBe(1);
+    expect(single.rows[1].rank).toBe(1);
+
+    // Cross-variation suppresses rank
+    const assessment2: Assessment = { ...assessment, id: 'a2', slug: '2026-q4-edsh', title: 'EDSH Variation' };
+    const q2: Question[] = [{ ...questions[0], assessment_id: 'a2', max_score: 100 }];
+    const otherVarCand: Candidate = { ...mkCand('c-v2', 'Other Batch', 'submitted', 1000), assessment_id: 'a2' };
+    const crossMarks = {
+      ...tieMarks,
+      'c-v2': {
+        A1: { candidate_id: 'c-v2', assessment_id: 'a2', question_id: 'A1', auto_score: 90, rubric_hits: null, final_score: null, reviewer_comment: null, reviewed_by: null, reviewed_at: null },
+      },
+    };
+    const cross = rankSummary(
+      [fastElapsedSlowActive, otherVarCand],
+      { a1: questions, a2: q2 },
+      crossMarks,
+      { a1: assessment, a2: assessment2 },
+    );
+    expect(cross.isCrossVariation).toBe(true);
+    expect(cross.rows.every((r) => r.rank === null)).toBe(true);
   });
 });

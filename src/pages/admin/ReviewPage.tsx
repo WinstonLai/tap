@@ -4,14 +4,14 @@ import { saveAs } from 'file-saver';
 import { errorMessage, supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
 import type { Answer, AnswerKey, Assessment, Candidate, Mark, Question } from '../../lib/types';
-import { elapsedSeconds, formatDateTime, formatDuration } from '../../lib/format';
+import { elapsedSeconds, formatDateTime, formatDuration, isExpired } from '../../lib/format';
 import { computeAutoMarks, effectiveScore, sectionTotals } from '../../lib/marking';
 import { renderAnswerHtml } from '../../lib/answerHtml';
 import { hasDiagramContent } from '../../lib/diagramScene';
 import { renderSceneToPng } from '../../lib/diagramSnapshot';
 import { buildCandidateReportBlob } from '../../lib/exportDocx';
 import AdminHeader from './AdminHeader';
-import { Alert, Badge, Button, Markdown, Modal, Spinner } from '../../components/ui';
+import { Alert, Badge, Button, ConfirmModal, Markdown, Modal, Spinner } from '../../components/ui';
 
 const loadDiagramViewerModal = () => import('../../components/DiagramViewerModal');
 const DiagramViewerModal = lazy(loadDiagramViewerModal);
@@ -47,6 +47,8 @@ export default function ReviewPage() {
   const [includeModelAnswers, setIncludeModelAnswers] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [viewingDiagramQId, setViewingDiagramQId] = useState<string | null>(null);
+  const [closeOutOpen, setCloseOutOpen] = useState(false);
+  const [closingOut, setClosingOut] = useState(false);
 
   useEffect(() => {
     if (!candidateId) return;
@@ -236,6 +238,43 @@ export default function ReviewPage() {
     }
   };
 
+  const handleCloseOut = async () => {
+    if (!candidate) return;
+    setClosingOut(true);
+    setError(null);
+    try {
+      const { data, error: rpcErr } = await supabase.rpc('admin_close_submission', {
+        p_candidate_id: candidate.id,
+      });
+      if (rpcErr || !data) {
+        setError(await errorMessage(rpcErr ?? 'Failed to close out candidate submission'));
+        return;
+      }
+      const updated = data as Candidate;
+      const { changed, marks: computed } = computeAutoMarks(
+        updated.id,
+        updated.assessment_id,
+        questions,
+        keys,
+        answers,
+        marks,
+      );
+      if (changed.length) {
+        const { error: upErr } = await supabase
+          .from('marks')
+          .upsert(changed, { onConflict: 'candidate_id,question_id' });
+        if (upErr) throw upErr;
+      }
+      setCandidate(updated);
+      setMarks(computed);
+      setCloseOutOpen(false);
+    } catch (e) {
+      setError(await errorMessage(e));
+    } finally {
+      setClosingOut(false);
+    }
+  };
+
   const handleExportWord = async () => {
     if (!candidate || !assessment) return;
     setExporting(true);
@@ -283,6 +322,23 @@ export default function ReviewPage() {
 
         {candidate && assessment && (
           <>
+            {candidate.status === 'in_progress' && (
+              <div className="mb-4">
+                <Alert tone={isExpired(candidate.access_expires_at) ? 'amber' : 'sky'}>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span>
+                      {isExpired(candidate.access_expires_at)
+                        ? 'This candidate’s access window expired before they clicked Submit. Auto-scores shown below are preview-only until you close out their submission.'
+                        : 'This candidate is still in progress. Auto-scores shown below are preview-only until submitted.'}
+                    </span>
+                    <Button size="sm" onClick={() => setCloseOutOpen(true)}>
+                      Close out &amp; submit
+                    </Button>
+                  </div>
+                </Alert>
+              </div>
+            )}
+
             <div className="mb-6 flex flex-wrap items-start justify-between gap-4 rounded-xl border border-slate-200 bg-surface p-5 shadow-sm">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -437,17 +493,22 @@ export default function ReviewPage() {
                             <ul className="space-y-1 text-xs">
                               {mark.rubric_hits.map((h) => (
                                 <li key={h.id} className="flex items-center justify-between gap-2 rounded bg-slate-50 px-2.5 py-1.5">
-                                  <span>
-                                    <span
-                                      className={
-                                        h.matched
-                                          ? 'mr-1.5 font-bold text-emerald-700 dark:text-emerald-400'
-                                          : 'mr-1.5 font-bold text-rose-700 dark:text-rose-400'
-                                      }
-                                    >
-                                      {h.matched ? '✓' : '✗'}
+                                  <span className="flex flex-wrap items-center gap-1.5">
+                                    <span>
+                                      <span
+                                        className={
+                                          h.matched
+                                            ? 'mr-1.5 font-bold text-emerald-700 dark:text-emerald-400'
+                                            : 'mr-1.5 font-bold text-rose-700 dark:text-rose-400'
+                                        }
+                                      >
+                                        {h.matched ? '✓' : '✗'}
+                                      </span>
+                                      {h.label}
                                     </span>
-                                    {h.label}
+                                    {h.matchedViaFallback && (
+                                      <Badge tone="amber">matched in notes, not code</Badge>
+                                    )}
                                   </span>
                                   <span className="font-mono text-slate-500">
                                     {h.matched ? h.points : 0}/{h.points}
@@ -496,6 +557,20 @@ export default function ReviewPage() {
           />
         </Suspense>
       )}
+
+      <ConfirmModal
+        open={closeOutOpen}
+        title="Close Out & Submit Assessment"
+        message={
+          candidate
+            ? `Close out ${candidate.full_name || candidate.email} as submitted using their saved answers? Active time will be banked up to their expiry window, submitted time will be capped at their access deadline, and auto-scores will be saved for ranking.`
+            : undefined
+        }
+        confirmLabel="Close out & submit"
+        busy={closingOut}
+        onConfirm={() => void handleCloseOut()}
+        onCancel={() => setCloseOutOpen(false)}
+      />
 
       <Modal open={exportOpen} title="Export Candidate Word Report" onClose={() => setExportOpen(false)}>
         <div className="space-y-3 text-sm">

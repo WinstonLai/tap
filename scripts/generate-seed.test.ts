@@ -64,4 +64,30 @@ describe('scripts/generate-seed.mjs', () => {
     dup.questions.push({ ...dup.questions[0] });
     expect(() => buildSeedArtifacts(dup)).toThrow(/Duplicate question id/);
   });
+
+  it('normalizes rubric id, match, and source identically between SQL and answer_key.generated.json', () => {
+    const mod = makeValidModule();
+    mod.questions[0].rubric = [
+      {
+        id: 'custom-id-should-be-normalized',
+        label: 'Mentions steps',
+        points: '100',
+        patterns: ['steps'],
+        match: 'bogus_match',
+        source: 'bogus_source',
+      } as never,
+    ];
+    const built = buildSeedArtifacts(mod);
+    const parsedJson = JSON.parse(built.answerKeyJson) as Array<{ rubric: Array<Record<string, unknown>> }>;
+    const normalizedItem = parsedJson[0].rubric[0];
+    expect(normalizedItem).toEqual({
+      id: 'A1-1',
+      label: 'Mentions steps',
+      points: 100,
+      patterns: ['steps'],
+      match: 'any',
+      source: 'any',
+    });
+    expect(built.kSql).toContain(JSON.stringify([normalizedItem]).replace(/'/g, "''"));
+  });
 });

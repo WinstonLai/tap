@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fetchAllRows } from './paginate';
 import { shouldApplyRecovered } from './recovery';
-import { describeSaveError, isPermanentSaveError } from './saveErrors';
+import { describeCandidateRpcError, describeSaveError, isPermanentSaveError } from './saveErrors';
 import { buildCsp } from '../../csp';
 import { csvCell } from './csv';
 import { renderAnswerNodesHtml } from './answerHtml';
@@ -38,6 +38,10 @@ describe('core portal utilities', () => {
     expect(isPermanentSaveError({ message: 'Failed to fetch' })).toBe(false);
     expect(describeSaveError({ message: 'answers_total_size_limit' })).toContain('15 MB');
     expect(describeSaveError({ status: 413, message: 'Payload Too Large' })).toContain('maximum allowed size');
+    expect(describeCandidateRpcError({ message: 'ACCESS_EXPIRED' })).toContain('access window has ended');
+    expect(describeCandidateRpcError({ message: 'ASSESSMENT_UNAVAILABLE' })).toContain('currently unavailable');
+    expect(describeCandidateRpcError({ message: 'ACCESS_NOT_STARTED' })).toContain('has not opened yet');
+    expect(describeCandidateRpcError({ message: 'Not a candidate account' })).toContain('not registered');
   });
 
   it('builds strict production CSP scoped to configured Supabase origin and fails fast on missing/invalid URLs', () => {

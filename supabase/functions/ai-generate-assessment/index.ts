@@ -17,7 +17,8 @@ import {
   type GeneratedQuestion,
   type Healthy365ModuleId,
 } from '../_shared/ai/healthy365Domain.ts';
-import { callLlmJson, DEFAULT_MODELS, extractJsonObject } from '../_shared/ai/llmProviders.ts';
+import { callLlmJson, DEFAULT_MODELS, extractJsonObject, LlmTimeoutError } from '../_shared/ai/llmProviders.ts';
+import { buildCorsHeaders, warnIfCorsWildcard } from '../_shared/ai/cors.ts';
 import {
   ASSESSMENT_JSON_SCHEMA,
   buildRepairPrompt,
@@ -30,21 +31,15 @@ import { normalizeGeneratedPayload, validateGeneratedAssessment, validateQuestio
 import { synthesizeHealthy365Dataset } from '../_shared/ai/healthy365DataGen.ts';
 import { buildZip } from '../_shared/ai/zipBuilder.ts';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': Deno.env.get('ALLOWED_ORIGIN') ?? '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Max-Age': '7200',
-};
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-  });
+const ALLOWED_ORIGIN_ENV = Deno.env.get('ALLOWED_ORIGIN');
+warnIfCorsWildcard('ai-generate-assessment', ALLOWED_ORIGIN_ENV);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATA_BUCKET = 'assessment-data';
+// Overall LLM budget kept inside Supabase's 150s wall-clock limit so Stage 3 (ZIP + DB) finishes cleanly.
+const GENERATE_VARIATION_LLM_BUDGET_MS = 120_000;
+const REGENERATE_QUESTION_LLM_BUDGET_MS = 110_000;
+const MIN_REPAIR_BUDGET_MS = 30_000;
 
 function sanitizeErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
@@ -116,6 +111,13 @@ function resolveProvider(requested?: string): { provider: AiProviderName; apiKey
 }
 
 Deno.serve(async (req) => {
+  const corsHeaders = buildCorsHeaders(req.headers.get('Origin'), ALLOWED_ORIGIN_ENV);
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
 
@@ -177,8 +179,9 @@ Deno.serve(async (req) => {
         const resolved = resolveProvider(body.provider ? String(body.provider) : undefined);
         const model = body.model ? String(body.model).trim() : resolved.model;
         const startedAt = Date.now();
+        const deadlineMs = startedAt + GENERATE_VARIATION_LLM_BUDGET_MS;
 
-        // Stage 1: LLM Structured Generation
+        // Stage 1: LLM Structured Generation (shares one overall deadline across any fallbacks)
         const prompt = buildVariationPrompt({
           cycleName,
           variationTheme,
@@ -189,7 +192,13 @@ Deno.serve(async (req) => {
           customInstructions,
         });
         const llmRes = await callLlmJson(
-          { provider: resolved.provider, apiKey: resolved.apiKey, model, jsonSchema: ASSESSMENT_JSON_SCHEMA },
+          {
+            provider: resolved.provider,
+            apiKey: resolved.apiKey,
+            model,
+            jsonSchema: ASSESSMENT_JSON_SCHEMA,
+            deadlineMs,
+          },
           SYSTEM_PROMPT,
           prompt,
         );
@@ -199,9 +208,9 @@ Deno.serve(async (req) => {
           modules,
         );
 
-        // Stage 2: Validation & optional 1-shot targeted repair pass (skip if time budget is tight to avoid 150s Edge Function timeout)
+        // Stage 2: Validation & optional 1-shot targeted repair pass within the same overall deadline
         let validation = validateGeneratedAssessment(payload);
-        if (!validation.valid && Date.now() - startedAt < 55_000) {
+        if (!validation.valid && deadlineMs - Date.now() >= MIN_REPAIR_BUDGET_MS) {
           try {
             const repairRes = await callLlmJson(
               {
@@ -210,6 +219,8 @@ Deno.serve(async (req) => {
                 model: llmRes.model,
                 temperature: 0.2,
                 jsonSchema: ASSESSMENT_JSON_SCHEMA,
+                deadlineMs,
+                disableFallbacks: true,
               },
               SYSTEM_PROMPT,
               buildRepairPrompt(payload, validation.errors),
@@ -383,7 +394,13 @@ Deno.serve(async (req) => {
         );
 
         const llmRes = await callLlmJson(
-          { provider: resolved.provider, apiKey: resolved.apiKey, model, jsonSchema: SINGLE_QUESTION_JSON_SCHEMA },
+          {
+            provider: resolved.provider,
+            apiKey: resolved.apiKey,
+            model,
+            jsonSchema: SINGLE_QUESTION_JSON_SCHEMA,
+            deadlineMs: Date.now() + REGENERATE_QUESTION_LLM_BUDGET_MS,
+          },
           SYSTEM_PROMPT,
           prompt,
         );
@@ -544,6 +561,15 @@ Deno.serve(async (req) => {
         return json({ error: 'Unknown action' }, 400);
     }
   } catch (e) {
+    if (e instanceof LlmTimeoutError) {
+      return json(
+        {
+          error:
+            'AI generation timed out before completing (Edge Function deadline reached). Try fewer questions, switch AI provider/model, or retry.',
+        },
+        504,
+      );
+    }
     return json({ error: sanitizeErrorMessage(e) }, 500);
   }
 });

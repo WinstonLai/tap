@@ -6,11 +6,13 @@ const HEARTBEAT_INTERVAL_MS = 30_000;
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const RETRY_COOLDOWN_MS = 5_000;
 
+export type AccessErrorCode = 'ACCESS_EXPIRED' | 'ACCESS_NOT_STARTED' | 'ASSESSMENT_UNAVAILABLE';
+
 export interface ActiveTimerOptions {
   enabled: boolean;
   initialSeconds: number;
   onCandidateUpdate?: (c: Candidate) => void;
-  onAccessError?: (code: 'ACCESS_EXPIRED' | 'ACCESS_NOT_STARTED') => void;
+  onAccessError?: (code: AccessErrorCode) => void;
 }
 
 export function useActiveTimer({
@@ -61,6 +63,7 @@ export function useActiveTimer({
         const msg = String(error.message ?? '');
         if (msg.includes('ACCESS_EXPIRED')) onAccessErrorRef.current?.('ACCESS_EXPIRED');
         if (msg.includes('ACCESS_NOT_STARTED')) onAccessErrorRef.current?.('ACCESS_NOT_STARTED');
+        if (msg.includes('ASSESSMENT_UNAVAILABLE')) onAccessErrorRef.current?.('ASSESSMENT_UNAVAILABLE');
         return;
       }
       // If pause() ran or the tab hid while heartbeat() was in flight, do not un-pause; re-issue pause_timer()

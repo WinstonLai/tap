@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DATA_BUCKET, errorMessage, supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
-import { formatDateTime, formatDuration } from '../../lib/format';
+import { formatDateTimeSgt, formatDuration } from '../../lib/format';
 import type { Assessment, Question } from '../../lib/types';
 import { Alert, Badge, Button, Markdown, Spinner } from '../../components/ui';
 import CandidateHeader from '../../components/CandidateHeader';
@@ -102,7 +102,7 @@ export default function WelcomePage() {
             <dl className="mt-4 space-y-2 text-sm">
               <div className="flex justify-between">
                 <dt className="text-slate-500">Access until</dt>
-                <dd className="font-medium">{formatDateTime(candidate.access_expires_at)}</dd>
+                <dd className="font-medium">{formatDateTimeSgt(candidate.access_expires_at)}</dd>
               </div>
               <div className="flex justify-between">
                 <dt className="text-slate-500">Active time so far</dt>

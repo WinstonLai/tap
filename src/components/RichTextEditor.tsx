@@ -6,7 +6,7 @@ export interface RichTextEditorProps {
   value: JSONContent | null;
   disabled?: boolean;
   placeholder?: string;
-  onChange: (payload: { json: JSONContent; html: string; plain: string }) => void;
+  onChange: (payload: { json: JSONContent }) => void;
 }
 
 export default function RichTextEditor({ value, disabled, onChange }: RichTextEditorProps) {
@@ -19,11 +19,7 @@ export default function RichTextEditor({ value, disabled, onChange }: RichTextEd
     content: value ?? { type: 'doc', content: [{ type: 'paragraph' }] },
     editable: !disabled,
     onUpdate({ editor: ed }) {
-      onChangeRef.current({
-        json: ed.getJSON(),
-        html: ed.getHTML(),
-        plain: ed.getText(),
-      });
+      onChangeRef.current({ json: ed.getJSON() });
     },
   });
 

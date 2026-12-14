@@ -18,7 +18,7 @@ import { buildSummaryReportBlob } from '../../lib/exportDocx';
 import { buildInvitationEmail } from '../../lib/invitationEmail';
 import AdminHeader from './AdminHeader';
 import ActionMenu from '../../components/ActionMenu';
-import { Alert, Badge, Button, Modal, Spinner } from '../../components/ui';
+import { Alert, Badge, Button, ConfirmModal, Modal, Spinner } from '../../components/ui';
 
 interface IssuedCredentials {
   candidate: Candidate;
@@ -43,6 +43,16 @@ export default function CandidatesPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [credentials, setCredentials] = useState<IssuedCredentials | null>(null);
   const [editAccessTarget, setEditAccessTarget] = useState<Candidate | null>(null);
+  const [resetTarget, setResetTarget] = useState<Candidate | null>(null);
+  const [resetExtendExpiry, setResetExtendExpiry] = useState(false);
+  const [toggleDisableTarget, setToggleDisableTarget] = useState<Candidate | null>(null);
+  const [reopenTarget, setReopenTarget] = useState<Candidate | null>(null);
+  const [reopenExtendExpiry, setReopenExtendExpiry] = useState(false);
+  const [reopenNewExpiry, setReopenNewExpiry] = useState('');
+  const [reopenError, setReopenError] = useState<string | null>(null);
+  const [closeOutTarget, setCloseOutTarget] = useState<Candidate | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Candidate | null>(null);
+  const [modalBusy, setModalBusy] = useState(false);
 
   // Add candidate form state
   const [email, setEmail] = useState('');
@@ -224,84 +234,184 @@ export default function CandidatesPage() {
     }
   };
 
-  const handleResetPassword = async (c: Candidate) => {
-    if (!window.confirm(`Issue a new password for ${c.full_name || c.email}? The old password will stop working.`)) {
-      return;
-    }
+  const openResetPasswordModal = (c: Candidate) => {
+    setResetTarget(c);
+    setResetExtendExpiry(false);
+  };
+
+  const handleConfirmResetPassword = async () => {
+    if (!resetTarget) return;
+    setModalBusy(true);
     setError(null);
-    const expired = Date.parse(c.access_expires_at) <= Date.now();
-    const newExpiry = expired ? new Date(Date.now() + 3 * 86_400_000).toISOString() : undefined;
-    const { data, error: fnErr } = await supabase.functions.invoke('admin-candidates', {
-      body: { action: 'reset_password', candidate_id: c.id, ...(newExpiry ? { access_expires_at: newExpiry } : {}) },
-    });
-    if (fnErr || !data?.candidate) {
-      setError(await errorMessage(fnErr ?? data?.error));
-      return;
+    try {
+      const canExtend = isExpired(resetTarget.access_expires_at) && resetTarget.status !== 'submitted';
+      const newExpiry =
+        canExtend && resetExtendExpiry ? new Date(Date.now() + 3 * 86_400_000).toISOString() : undefined;
+      const { data, error: fnErr } = await supabase.functions.invoke('admin-candidates', {
+        body: {
+          action: 'reset_password',
+          candidate_id: resetTarget.id,
+          ...(newExpiry ? { access_expires_at: newExpiry } : {}),
+        },
+      });
+      if (fnErr || !data?.candidate) {
+        setError(await errorMessage(fnErr ?? data?.error));
+        return;
+      }
+      const updated = data.candidate as Candidate;
+      setCandidates((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      setResetTarget(null);
+      setCredentials({
+        candidate: updated,
+        password: data.password as string,
+        isNew: false,
+        assessment: assessmentsById[updated.assessment_id],
+      });
+    } catch (err) {
+      setError(await errorMessage(err));
+    } finally {
+      setModalBusy(false);
     }
-    const updated = data.candidate as Candidate;
-    setCandidates((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
-    setCredentials({
-      candidate: updated,
-      password: data.password as string,
-      isNew: false,
-      assessment: assessmentsById[updated.assessment_id],
-    });
   };
 
-  const handleToggleActive = async (c: Candidate) => {
-    if (c.is_active && !window.confirm(`Disable ${c.full_name || c.email}? They will be blocked immediately.`)) {
-      return;
+  const applyToggleActive = async (c: Candidate) => {
+    setModalBusy(true);
+    setError(null);
+    try {
+      const { data, error: updErr } = await supabase
+        .from('candidates')
+        .update({ is_active: !c.is_active })
+        .eq('id', c.id)
+        .select()
+        .single();
+      if (updErr) {
+        setError(await errorMessage(updErr));
+        return;
+      }
+      setCandidates((prev) => prev.map((x) => (x.id === c.id ? (data as Candidate) : x)));
+      setToggleDisableTarget(null);
+    } catch (err) {
+      setError(await errorMessage(err));
+    } finally {
+      setModalBusy(false);
     }
-    const { data, error: updErr } = await supabase
-      .from('candidates')
-      .update({ is_active: !c.is_active })
-      .eq('id', c.id)
-      .select()
-      .single();
-    if (updErr) {
-      setError(await errorMessage(updErr));
-      return;
-    }
-    setCandidates((prev) => prev.map((x) => (x.id === c.id ? (data as Candidate) : x)));
   };
 
-  const handleReopen = async (c: Candidate) => {
-    if (!window.confirm(`Reopen assessment for ${c.full_name || c.email}? Existing auto-scores will be cleared until re-submitted.`)) {
-      return;
+  const handleToggleActive = (c: Candidate) => {
+    if (c.is_active) {
+      setToggleDisableTarget(c);
+    } else {
+      void applyToggleActive(c);
     }
-    const { data, error: updErr } = await supabase
-      .from('candidates')
-      .update({ status: 'in_progress', submitted_at: null })
-      .eq('id', c.id)
-      .select()
-      .single();
-    if (updErr) {
-      setError(await errorMessage(updErr));
-      return;
-    }
-    // Clear stale auto-only marks (preserve any rows with manual reviewer overrides/comments)
-    await supabase
-      .from('marks')
-      .delete()
-      .eq('candidate_id', c.id)
-      .is('final_score', null)
-      .is('reviewer_comment', null);
-    setCandidates((prev) => prev.map((x) => (x.id === c.id ? (data as Candidate) : x)));
-    setMarks((prev) =>
-      prev.filter((m) => m.candidate_id !== c.id || m.final_score !== null || m.reviewer_comment !== null),
-    );
   };
 
-  const handleDelete = async (c: Candidate) => {
-    if (!window.confirm(`Permanently delete ${c.full_name || c.email} and all their answers & marks?`)) return;
-    const { error: fnErr } = await supabase.functions.invoke('admin-candidates', {
-      body: { action: 'delete', candidate_id: c.id },
-    });
-    if (fnErr) {
-      setError(await errorMessage(fnErr));
-      return;
+  const openReopenModal = (c: Candidate) => {
+    const expired = isExpired(c.access_expires_at);
+    setReopenTarget(c);
+    setReopenExtendExpiry(expired);
+    setReopenNewExpiry(toLocalDateTimeInput(new Date(Date.now() + 3 * 86_400_000).toISOString()));
+    setReopenError(null);
+  };
+
+  const handleConfirmReopen = async () => {
+    if (!reopenTarget) return;
+    setReopenError(null);
+    const patch: Record<string, unknown> = { status: 'in_progress', submitted_at: null };
+    if (reopenExtendExpiry) {
+      const expDate = new Date(reopenNewExpiry);
+      if (!reopenNewExpiry || Number.isNaN(expDate.getTime()) || expDate.getTime() <= Date.now()) {
+        setReopenError('Please enter a valid future expiry date and time.');
+        return;
+      }
+      if (reopenTarget.access_starts_at && Date.parse(reopenTarget.access_starts_at) >= expDate.getTime()) {
+        setReopenError('Access expiry must be after the scheduled start time.');
+        return;
+      }
+      patch.access_expires_at = expDate.toISOString();
     }
-    setCandidates((prev) => prev.filter((x) => x.id !== c.id));
+
+    setModalBusy(true);
+    setError(null);
+    try {
+      const { data, error: updErr } = await supabase
+        .from('candidates')
+        .update(patch)
+        .eq('id', reopenTarget.id)
+        .select()
+        .single();
+      if (updErr) {
+        setReopenError(await errorMessage(updErr));
+        return;
+      }
+      setCandidates((prev) => prev.map((x) => (x.id === reopenTarget.id ? (data as Candidate) : x)));
+
+      // Clear stale auto-only marks (preserve any rows with manual reviewer overrides/comments)
+      const { error: delErr } = await supabase
+        .from('marks')
+        .delete()
+        .eq('candidate_id', reopenTarget.id)
+        .is('final_score', null)
+        .is('reviewer_comment', null);
+      if (delErr) {
+        setError(
+          `Assessment reopened, but clearing stale auto-scores failed: ${await errorMessage(delErr)}. Re-run auto-scoring after re-submission.`,
+        );
+      } else {
+        setMarks((prev) =>
+          prev.filter(
+            (m) => m.candidate_id !== reopenTarget.id || m.final_score !== null || m.reviewer_comment !== null,
+          ),
+        );
+      }
+      setReopenTarget(null);
+    } catch (err) {
+      setReopenError(await errorMessage(err));
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleConfirmCloseOut = async () => {
+    if (!closeOutTarget) return;
+    setModalBusy(true);
+    setError(null);
+    try {
+      const { data, error: rpcErr } = await supabase.rpc('admin_close_submission', {
+        p_candidate_id: closeOutTarget.id,
+      });
+      if (rpcErr || !data) {
+        setError(await errorMessage(rpcErr ?? 'Failed to close out candidate submission'));
+        return;
+      }
+      const updated = data as Candidate;
+      setCandidates((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      setCloseOutTarget(null);
+    } catch (err) {
+      setError(await errorMessage(err));
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setModalBusy(true);
+    setError(null);
+    try {
+      const { error: fnErr } = await supabase.functions.invoke('admin-candidates', {
+        body: { action: 'delete', candidate_id: deleteTarget.id },
+      });
+      if (fnErr) {
+        setError(await errorMessage(fnErr));
+        return;
+      }
+      setCandidates((prev) => prev.filter((x) => x.id !== deleteTarget.id));
+      setDeleteTarget(null);
+    } catch (err) {
+      setError(await errorMessage(err));
+    } finally {
+      setModalBusy(false);
+    }
   };
 
   const openEditAccess = (c: Candidate) => {
@@ -533,9 +643,16 @@ export default function CandidatesPage() {
               })}
             </select>
           </div>
-          <span className="text-xs text-slate-500">
-            Showing {summary.rows.length} candidate{summary.rows.length === 1 ? '' : 's'}
-          </span>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+            {summary.isCrossVariation && (
+              <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-900 dark:text-amber-300">
+                Filter to one variation to view rankings
+              </span>
+            )}
+            <span>
+              Showing {summary.rows.length} candidate{summary.rows.length === 1 ? '' : 's'}
+            </span>
+          </div>
         </div>
 
         {loading ? (
@@ -569,7 +686,10 @@ export default function CandidatesPage() {
                     const scheduled = Boolean(c.access_starts_at && Date.parse(c.access_starts_at) > Date.now());
                     return (
                       <tr key={c.id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-3 font-mono text-xs text-slate-500">
+                        <td
+                          className="px-4 py-3 font-mono text-xs text-slate-500"
+                          title={summary.isCrossVariation ? 'Filter to a single variation to view rankings' : undefined}
+                        >
                           {row.rank !== null ? `#${row.rank}` : '—'}
                         </td>
                         <td className="px-4 py-3">
@@ -645,17 +765,20 @@ export default function CandidatesPage() {
                             </Button>
                             <ActionMenu
                               items={[
-                                { label: 'New password', onClick: () => void handleResetPassword(c) },
+                                { label: 'New password', onClick: () => openResetPasswordModal(c) },
                                 { label: 'Edit access', onClick: () => openEditAccess(c) },
+                                ...(c.status === 'in_progress'
+                                  ? [{ label: 'Close out & submit', onClick: () => setCloseOutTarget(c) }]
+                                  : []),
                                 {
                                   label: c.is_active ? 'Disable' : 'Enable',
-                                  onClick: () => void handleToggleActive(c),
+                                  onClick: () => handleToggleActive(c),
                                   danger: c.is_active,
                                 },
                                 ...(c.status === 'submitted'
-                                  ? [{ label: 'Reopen', onClick: () => void handleReopen(c) }]
+                                  ? [{ label: 'Reopen', onClick: () => openReopenModal(c) }]
                                   : []),
-                                { label: 'Delete', onClick: () => void handleDelete(c), danger: true },
+                                { label: 'Delete', onClick: () => setDeleteTarget(c), danger: true },
                               ]}
                             />
                           </div>
@@ -811,6 +934,136 @@ export default function CandidatesPage() {
           </div>
         </form>
       </Modal>
+
+      {/* Reset password modal (explicit opt-in if access expired) */}
+      <ConfirmModal
+        open={Boolean(resetTarget)}
+        title="Issue New Password"
+        message={
+          resetTarget
+            ? `Issue a new password for ${resetTarget.full_name || resetTarget.email}? Their previous password will stop working immediately.`
+            : undefined
+        }
+        confirmLabel="Issue new password"
+        busy={modalBusy}
+        onConfirm={() => void handleConfirmResetPassword()}
+        onCancel={() => setResetTarget(null)}
+      >
+        {resetTarget && isExpired(resetTarget.access_expires_at) && resetTarget.status !== 'submitted' && (
+          <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:text-amber-300">
+            <p>
+              This candidate’s access expired on{' '}
+              <strong>{formatDateTimeSgt(resetTarget.access_expires_at)}</strong>.
+            </p>
+            <label className="flex items-start gap-2 font-medium">
+              <input
+                type="checkbox"
+                checked={resetExtendExpiry}
+                onChange={(e) => setResetExtendExpiry(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                Also extend access expiry by 3 days (until{' '}
+                {formatDateTimeSgt(new Date(Date.now() + 3 * 86_400_000).toISOString())})
+              </span>
+            </label>
+          </div>
+        )}
+      </ConfirmModal>
+
+      {/* Close out in-progress submission modal */}
+      <ConfirmModal
+        open={Boolean(closeOutTarget)}
+        title="Close Out & Submit Assessment"
+        message={
+          closeOutTarget
+            ? `Mark ${closeOutTarget.full_name || closeOutTarget.email} as submitted using their saved answers? Active time will be banked up to their expiry window and submitted time will be capped at their access deadline so they can be auto-scored and ranked.`
+            : undefined
+        }
+        confirmLabel="Close out & submit"
+        busy={modalBusy}
+        onConfirm={() => void handleConfirmCloseOut()}
+        onCancel={() => setCloseOutTarget(null)}
+      />
+
+      {/* Disable candidate confirmation modal */}
+      <ConfirmModal
+        open={Boolean(toggleDisableTarget)}
+        title="Disable Candidate"
+        message={
+          toggleDisableTarget
+            ? `Disable ${toggleDisableTarget.full_name || toggleDisableTarget.email}? They will be blocked from signing in or saving answers immediately.`
+            : undefined
+        }
+        confirmLabel="Disable candidate"
+        confirmVariant="danger"
+        busy={modalBusy}
+        onConfirm={() => toggleDisableTarget && void applyToggleActive(toggleDisableTarget)}
+        onCancel={() => setToggleDisableTarget(null)}
+      />
+
+      {/* Reopen assessment modal (warns & offers extension if expired) */}
+      <ConfirmModal
+        open={Boolean(reopenTarget)}
+        title="Reopen Assessment"
+        message={
+          reopenTarget
+            ? `Reopen assessment for ${reopenTarget.full_name || reopenTarget.email}? Existing auto-only scores will be cleared until re-submitted (manual reviewer scores/comments are preserved).`
+            : undefined
+        }
+        confirmLabel="Reopen assessment"
+        busy={modalBusy}
+        onConfirm={() => void handleConfirmReopen()}
+        onCancel={() => setReopenTarget(null)}
+      >
+        {reopenError && <Alert tone="rose">{reopenError}</Alert>}
+        {reopenTarget && !reopenTarget.is_active && (
+          <Alert tone="amber">
+            This candidate is currently <strong>disabled</strong>. Re-enable them so they can sign in after reopening.
+          </Alert>
+        )}
+        {reopenTarget && isExpired(reopenTarget.access_expires_at) && (
+          <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:text-amber-300">
+            <p>
+              Access expired on <strong>{formatDateTimeSgt(reopenTarget.access_expires_at)}</strong>. Without extending
+              expiry, the candidate will immediately see an “Access expired” screen.
+            </p>
+            <label className="flex items-center gap-2 font-medium">
+              <input
+                type="checkbox"
+                checked={reopenExtendExpiry}
+                onChange={(e) => setReopenExtendExpiry(e.target.checked)}
+              />
+              <span>Extend access expiry when reopening</span>
+            </label>
+            {reopenExtendExpiry && (
+              <input
+                type="datetime-local"
+                required
+                value={reopenNewExpiry}
+                onChange={(e) => setReopenNewExpiry(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-surface px-2.5 py-1.5 text-sm text-slate-800"
+              />
+            )}
+          </div>
+        )}
+      </ConfirmModal>
+
+      {/* Delete candidate modal */}
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Delete Candidate Permanently"
+        message={
+          deleteTarget
+            ? `Permanently delete ${deleteTarget.full_name || deleteTarget.email} and all of their answers and marks? This cannot be undone.`
+            : undefined
+        }
+        confirmLabel="Delete permanently"
+        confirmVariant="danger"
+        busy={modalBusy}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => setDeleteTarget(null)}
+      />
 
       {/* One-time credentials & SGT invitation email modal */}
       {credentials && (

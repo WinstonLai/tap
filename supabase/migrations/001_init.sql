@@ -306,6 +306,9 @@ to service_role;
 -- ---------------------------------------------------------------------------
 -- Active-time tracking & scheduled-start RPCs (server-authoritative)
 -- ---------------------------------------------------------------------------
+-- Drop legacy 1-arg overload so 1-arg calls unambiguously resolve to the 2-arg default version
+drop function if exists public._bank_active_time(public.candidates);
+
 create or replace function public._bank_active_time(c public.candidates, p_now timestamptz default now()) returns integer
 language plpgsql stable set search_path = public as $$
 declare delta numeric;

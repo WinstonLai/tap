@@ -23,7 +23,30 @@ export function describeSaveError(err: unknown): string {
     return 'This answer exceeds the maximum allowed size. Try shortening text or removing pasted images.';
   }
   if (/row-level security|ACCESS_EXPIRED|42501/i.test(msg)) {
-    return 'Saving is blocked because your access window has ended or the assessment has been submitted.';
+    return 'Saving is blocked because your access window has ended, the assessment is unavailable, or it has already been submitted.';
   }
   return msg || 'Could not save your changes.';
+}
+
+/** Maps raw candidate RPC exception codes (submit_assessment / heartbeat) to plain user-facing messages. */
+export function describeCandidateRpcError(err: unknown): string {
+  const msg =
+    typeof err === 'string'
+      ? err
+      : err && typeof err === 'object' && 'message' in err
+        ? String((err as { message: unknown }).message)
+        : String(err ?? '');
+  if (/ACCESS_EXPIRED/i.test(msg)) {
+    return 'Your access window has ended (or your account was disabled), so this assessment can no longer be submitted. Your saved answers remain recorded — please contact the hiring team.';
+  }
+  if (/ASSESSMENT_UNAVAILABLE/i.test(msg)) {
+    return 'This assessment is currently unavailable for submission. Please contact the hiring team.';
+  }
+  if (/ACCESS_NOT_STARTED/i.test(msg)) {
+    return 'Your assessment access window has not opened yet.';
+  }
+  if (/Not a candidate account/i.test(msg)) {
+    return 'This account is not registered as an active candidate.';
+  }
+  return msg || 'Could not complete your request. Please try again.';
 }

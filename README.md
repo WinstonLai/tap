@@ -21,8 +21,9 @@ Online technical assessment portal for **HPB CDOO Data Engineering** recruitment
     - **Steps & National Steps Challenge**: 5,000 / 7,500 / 10,000 daily tiers, multi-tracker reconciliation (`Axtro Fit 4`, `Tempo 5C`, `Apple Health`, `Garmin`, `Fitbit`, `Samsung Health`, `Polar`, `Huawei`).
     - **Meal Logging & Eat, Drink, Shop Healthy**: local Singapore dishes, Nutri-Grade (A–D), Healthier Choice Symbol (HCS) QR scans.
     - **Goals & Challenges**, **Sleep Tracking** (7+ hours), and **Badges (virtual album) vs Healthpoints Rewards** (`HPB eVoucher`, `HPB Credit$`, `SimplyGo eVoucher`, donations).
-  - **Two-Stage Hybrid Pipeline**: LLM authors the 13-question / 100-mark assessment, model answers, regex rubrics, and dataset anomaly spec → automated validator checks marks=100, regex safety, and self-scores every model answer (`>=85%`) vs off-topic (`<=20%`) → deterministic seeded generator synthesizes realistic relational CSVs + `DATA_DICTIONARY.md` into `sample_data.zip` and records exact planted anomaly ground truths in an admin-only table.
-- **Candidate & Batch Management**: Filter candidates by recruitment cycle/variation, issue one-time passwords + copyable Singapore-time (`Asia/Singapore`) invitation emails, disable/reopen/rotate passwords, bulk auto-score submitted candidates, review side-by-side with safe re-rendered answers/diagrams, override scores, and export per-candidate Word reports (`.docx`) and batch Summary CSV / Word rankings.
+  - **Two-Stage Hybrid Pipeline**: LLM authors a **5–20 question** (default 13) / 100-mark assessment, model answers, regex rubrics, and dataset anomaly spec → automated validator checks marks=100, regex safety, and self-scores every model answer (`>=85%`) vs off-topic (`<=20%`) → deterministic seeded generator synthesizes realistic relational CSVs + `DATA_DICTIONARY.md` into `sample_data.zip` and records exact planted anomaly ground truths in an admin-only table.
+- **Candidate & Batch Management**: Filter candidates by recruitment cycle/variation, issue one-time passwords + copyable Singapore-time (`Asia/Singapore`) invitation emails, disable/reopen/rotate passwords, close out expired in-progress candidates (`admin_close_submission`) for scoring and ranking, bulk auto-score submitted candidates, review side-by-side with safe re-rendered answers/diagrams (including flags when `code` rubric items only matched prose notes), override scores, and export per-candidate Word reports (`.docx`) and batch Summary CSV / Word rankings.
+- **Variation Archive Semantics**: Archiving a `published` variation immediately blocks access for all assigned unsubmitted candidates (RLS requires `status = 'published'`); restoring it back to `published` re-enables access within their existing access windows.
 
 ---
 
@@ -43,6 +44,8 @@ Because free GitHub Pages requires a public repository, **no real assessment con
 3. **SQL Editor** — run in order:
    1. `supabase/migrations/001_init.sql`
    2. `supabase/migrations/002_hardening_triggers.sql`
+   3. `supabase/migrations/003_audit_hardening.sql`
+   *(Optional verification: run `supabase/tests/rls_rpc_smoke.sql` — wrapped in `BEGIN ... ROLLBACK` so no test rows persist.)*
 4. Create your first admin user in **Authentication → Users → Add user** (tick Auto confirm), then run:
    ```sql
    insert into public.admins (user_id, email)
@@ -56,15 +59,24 @@ supabase link --project-ref <your-project-ref>
 
 # Configure at least one AI provider key (Gemini is default)
 supabase secrets set AI_PROVIDER=gemini GEMINI_API_KEY=<your-gemini-key>
-# Optional alternatives:
+# Optional alternatives & model overrides:
 # supabase secrets set OPENAI_API_KEY=<your-openai-key>
 # supabase secrets set ANTHROPIC_API_KEY=<your-anthropic-key>
+# supabase secrets set GEMINI_MODEL=<model-id> OPENAI_MODEL=<model-id> ANTHROPIC_MODEL=<model-id>
+# Or set AI_MODEL=<model-id> to override only the default AI_PROVIDER's model.
+
+# Restrict Edge Function CORS in production (single origin or comma-separated list):
+supabase secrets set ALLOWED_ORIGIN=https://<your-github-username>.github.io
+# Example allowing both production and local Vite dev:
+# supabase secrets set ALLOWED_ORIGIN=https://<your-github-username>.github.io,http://localhost:5173
 
 supabase functions deploy admin-candidates
 supabase functions deploy ai-generate-assessment
 ```
+> **Note on Edge Function wall-clock limits**: Supabase Edge Functions enforce a 150 s wall-clock timeout. `ai-generate-assessment` enforces a shared 120 s internal LLM deadline across fallbacks and the Stage 2 repair pass (returning a readable HTTP `504` if exceeded) so Stage 3 ZIP synthesis and database writes always have headroom to complete. If `ALLOWED_ORIGIN` is unset, Edge Functions default to `*` and log a startup warning.
 
 ### 3. Local Development & CLI Variation Generation
+Requires **Node.js 24** (pinned in `.node-version` and `package.json` `engines: ">=24 <25"`).
 ```bash
 cp .env.example .env.local   # fill VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY
 npm install
@@ -87,7 +99,9 @@ npm run ai:generate -- --cycle "2026-Q3" --preset edsh_points --provider gemini 
 2. Set **Settings → Pages → Source** to **GitHub Actions**.
 3. Push to `main` — `.github/workflows/deploy.yml` runs tests, builds, and deploys.
 
-## Free-Tier Sizing Notes
-- Database cap trigger (`002_hardening_triggers.sql`) limits each candidate to **15 MB** total stored answers (~300 MB worst case for 20 candidates per batch on Supabase's 500 MB free DB).
+## Free-Tier Sizing & Security Notes
+- Database cap trigger (`002_hardening_triggers.sql`) limits each candidate to **15 MB** total stored answers (~300 MB worst case for 20 candidates per batch on Supabase's 500 MB free DB). Unused derived columns (`rich_text_html`, `rich_text_plain`, `diagram_png`) are no longer written by the client and are cleared by `003_audit_hardening.sql`.
 - Each variation's `sample_data.zip` is ~100–350 KB in Supabase Storage (1 GB free limit).
 - Remember Supabase pauses free projects after 7 days of inactivity — restore in the dashboard before opening a recruitment round.
+- **Keyword auto-scoring**: When a `code` rubric item has no code submitted, auto-scoring falls back to prose notes so candidates who pasted SQL into notes aren't zeroed out, and flags those hits as **“matched in notes, not code”** in the reviewer UI and Word exports so interviewers can verify and override.
+- **Dependency advisories**: `npm audit --omit=dev` currently reports 4 upstream `low` advisories in `katex` (transitive via `@excalidraw/excalidraw` → `mermaid`). CI enforces `npm audit --omit=dev --audit-level=high`; do not run `npm audit fix --force`, which downgrades Excalidraw.

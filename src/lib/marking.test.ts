@@ -86,7 +86,16 @@ describe('marking', () => {
     const res = scoreAnswer(ans, rubric, 10);
     expect(res.score).toBe(10); // capped at max_score
     expect(res.hits.every((h) => h.matched)).toBe(true);
+    expect(res.hits.every((h) => h.matchedViaFallback === true)).toBe(true);
     expect(isAnswered(ans)).toBe(true);
+
+    // When actual code is present, matchedViaFallback is omitted
+    const codeRes = scoreAnswer(
+      { rich_text_json: null, code: 'SELECT ROW_NUMBER() OVER (PARTITION BY activity_date) FROM t WHERE steps >= 5000', diagram_scene: null },
+      rubric,
+      10,
+    );
+    expect(codeRes.hits.every((h) => h.matched && !h.matchedViaFallback)).toBe(true);
   });
 
   it('computes auto marks scoped to assessment_id and respects reviewer overrides', () => {

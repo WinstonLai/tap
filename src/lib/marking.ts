@@ -93,8 +93,8 @@ export function scoreAnswer(
   const sources = answerSources(answer, MAX_SCAN_CHARS, allowDiagram);
   const hits = (Array.isArray(rubric) ? rubric : []).map((item) => {
     const srcKey = item.source === 'text' || item.source === 'code' || item.source === 'diagram' ? item.source : 'any';
-    let haystack = sources[srcKey];
-    if (srcKey === 'code' && !sources.code.trim()) haystack = sources.text;
+    const usedCodeFallback = srcKey === 'code' && !sources.code.trim();
+    let haystack = usedCodeFallback ? sources.text : sources[srcKey];
     if (srcKey === 'text' && allowDiagram) haystack = `${sources.text}\n${sources.diagram}`;
     const patterns = Array.isArray(item.patterns) ? item.patterns : [];
     const regexes = patterns.map(safeRegex).filter((r): r is RegExp => r !== null);
@@ -103,7 +103,13 @@ export function scoreAnswer(
       regexes.length > 0 &&
       (item.match === 'all' ? regexes.every((r) => r.test(haystack)) : regexes.some((r) => r.test(haystack)));
     const pts = Number(item.points) || 0;
-    return { id: item.id, label: item.label, points: pts, matched };
+    return {
+      id: item.id,
+      label: item.label,
+      points: pts,
+      matched,
+      ...(usedCodeFallback && matched ? { matchedViaFallback: true } : {}),
+    };
   });
   const raw = hits.reduce((sum, h) => sum + (h.matched ? h.points : 0), 0);
   return { score: Math.max(0, Math.min(maxScore, Math.round(raw * 10) / 10)), hits };

@@ -122,6 +122,8 @@ export interface RubricHit {
   label: string;
   points: number;
   matched: boolean;
+  /** True when a `code`-sourced rubric item only matched via prose notes fallback because no code was entered. */
+  matchedViaFallback?: boolean;
 }
 
 export interface Mark {

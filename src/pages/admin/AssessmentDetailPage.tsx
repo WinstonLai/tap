@@ -8,7 +8,7 @@ import {
 } from '../../../supabase/functions/_shared/ai/healthy365Domain';
 import { checkRegexSafety, validateGeneratedAssessment } from '../../../supabase/functions/_shared/ai/validator';
 import AdminHeader from './AdminHeader';
-import { Alert, Badge, Button, Markdown, Spinner } from '../../components/ui';
+import { Alert, Badge, Button, ConfirmModal, Markdown, Modal, Spinner } from '../../components/ui';
 
 export default function AssessmentDetailPage() {
   const { assessmentId } = useParams();
@@ -19,11 +19,19 @@ export default function AssessmentDetailPage() {
   const [keys, setKeys] = useState<Record<string, AnswerKey>>({});
   const [genLog, setGenLog] = useState<GenerationLog | null>(null);
   const [candidateCount, setCandidateCount] = useState(0);
+  const [activeCandidateCount, setActiveCandidateCount] = useState(0);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  // Confirmation & prompt modals
+  const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
+  const [publishNoDataConfirmOpen, setPublishNoDataConfirmOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [regenQuestionId, setRegenQuestionId] = useState<string | null>(null);
+  const [regenInstructions, setRegenInstructions] = useState('');
 
   // Editable overview fields (for drafts)
   const [editTitle, setEditTitle] = useState('');
@@ -38,7 +46,8 @@ export default function AssessmentDetailPage() {
     setLoading(true);
     setError(null);
     try {
-      const [aRes, qRes, kRes, logRes, cRes] = await Promise.all([
+      const nowIso = new Date().toISOString();
+      const [aRes, qRes, kRes, logRes, cRes, activeCRes] = await Promise.all([
         supabase.from('assessments').select('*').eq('id', assessmentId).maybeSingle(),
         supabase.from('questions').select('*').eq('assessment_id', assessmentId).order('sort_order'),
         supabase.from('answer_key').select('*').eq('assessment_id', assessmentId),
@@ -50,11 +59,18 @@ export default function AssessmentDetailPage() {
           .limit(1)
           .maybeSingle(),
         supabase.from('candidates').select('id', { count: 'exact', head: true }).eq('assessment_id', assessmentId),
+        supabase
+          .from('candidates')
+          .select('id', { count: 'exact', head: true })
+          .eq('assessment_id', assessmentId)
+          .eq('is_active', true)
+          .neq('status', 'submitted')
+          .gt('access_expires_at', nowIso),
       ]);
       if (seq !== loadSeqRef.current) return;
       if (aRes.error || !aRes.data) throw aRes.error ?? new Error('Assessment variation not found');
-      if (qRes.error || kRes.error || logRes.error || cRes.error) {
-        throw qRes.error ?? kRes.error ?? logRes.error ?? cRes.error;
+      if (qRes.error || kRes.error || logRes.error || cRes.error || activeCRes.error) {
+        throw qRes.error ?? kRes.error ?? logRes.error ?? cRes.error ?? activeCRes.error;
       }
       const a = aRes.data as Assessment;
       setAssessment(a);
@@ -65,6 +81,7 @@ export default function AssessmentDetailPage() {
       setKeys(Object.fromEntries(((kRes.data ?? []) as AnswerKey[]).map((k) => [k.question_id, k])));
       setGenLog((logRes.data as GenerationLog | null) ?? null);
       setCandidateCount(cRes.count ?? 0);
+      setActiveCandidateCount(activeCRes.count ?? 0);
     } catch (e) {
       if (seq === loadSeqRef.current) setError(await errorMessage(e));
     } finally {
@@ -133,7 +150,10 @@ export default function AssessmentDetailPage() {
     }
   };
 
-  const handleStatusChange = async (nextStatus: Assessment['status']) => {
+  const handleStatusChange = async (
+    nextStatus: Assessment['status'],
+    options?: { allowMissingSampleData?: boolean },
+  ) => {
     if (!assessment) return;
     if (nextStatus === 'published') {
       const hasUnsavedOverview =
@@ -146,6 +166,14 @@ export default function AssessmentDetailPage() {
       }
       if (validation && !validation.valid) {
         setError('Resolve all validation errors (marks=100, rubric sums, self-check >= 85%) before publishing.');
+        return;
+      }
+      if (
+        !options?.allowMissingSampleData &&
+        !assessment.sample_data_path &&
+        (assessment.domain_modules?.length ?? 0) > 0
+      ) {
+        setPublishNoDataConfirmOpen(true);
         return;
       }
     }
@@ -166,6 +194,8 @@ export default function AssessmentDetailPage() {
         return;
       }
       setAssessment(data as Assessment);
+      setArchiveConfirmOpen(false);
+      setPublishNoDataConfirmOpen(false);
       setNotice(`Assessment status updated to "${nextStatus}".`);
     } catch (e) {
       setError(await errorMessage(e));
@@ -174,9 +204,8 @@ export default function AssessmentDetailPage() {
     }
   };
 
-  const handleDelete = async () => {
+  const handleConfirmDelete = async () => {
     if (!assessment || candidateCount > 0) return;
-    if (!window.confirm(`Delete "${assessment.title}" permanently?`)) return;
     setBusyAction('delete');
     setError(null);
     try {
@@ -201,6 +230,7 @@ export default function AssessmentDetailPage() {
       if (pathToRemove && !sharedPath) {
         await supabase.storage.from(DATA_BUCKET).remove([pathToRemove]).catch(() => undefined);
       }
+      setDeleteConfirmOpen(false);
       navigate('/admin/assessments');
     } catch (e) {
       setError(await errorMessage(e));
@@ -309,10 +339,15 @@ export default function AssessmentDetailPage() {
     }
   };
 
-  const handleRegenerateQuestion = async (qId: string) => {
-    if (!assessment) return;
-    const rawInstructions = window.prompt(`Optional instructions for regenerating ${qId} (or leave blank):`);
-    if (rawInstructions === null) return;
+  const openRegenerateQuestionModal = (qId: string) => {
+    setRegenQuestionId(qId);
+    setRegenInstructions('');
+  };
+
+  const handleConfirmRegenerateQuestion = async () => {
+    if (!assessment || !regenQuestionId) return;
+    const qId = regenQuestionId;
+    const instructions = regenInstructions.trim();
     setBusyAction(`regen-${qId}`);
     setError(null);
     try {
@@ -321,7 +356,7 @@ export default function AssessmentDetailPage() {
           action: 'regenerate_question',
           assessmentId: assessment.id,
           questionId: qId,
-          ...(rawInstructions.trim() ? { instructions: rawInstructions.trim() } : {}),
+          ...(instructions ? { instructions } : {}),
         },
       });
       if (fnErr || !data?.question) {
@@ -330,6 +365,8 @@ export default function AssessmentDetailPage() {
       }
       setQuestions((prev) => prev.map((x) => (x.id === qId ? (data.question as Question) : x)));
       setKeys((prev) => ({ ...prev, [qId]: data.answerKey as AnswerKey }));
+      setRegenQuestionId(null);
+      setRegenInstructions('');
       setNotice(`AI regenerated ${qId}.`);
     } catch (e) {
       setError(await errorMessage(e));
@@ -414,7 +451,7 @@ export default function AssessmentDetailPage() {
             {assessment.status === 'published' && (
               <Button
                 variant="secondary"
-                onClick={() => void handleStatusChange('archived')}
+                onClick={() => setArchiveConfirmOpen(true)}
                 disabled={Boolean(busyAction)}
               >
                 Archive
@@ -430,7 +467,12 @@ export default function AssessmentDetailPage() {
               </Button>
             )}
             {candidateCount === 0 && (
-              <Button variant="danger" size="sm" onClick={handleDelete} disabled={Boolean(busyAction)}>
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={() => setDeleteConfirmOpen(true)}
+                disabled={Boolean(busyAction)}
+              >
                 Delete
               </Button>
             )}
@@ -543,16 +585,31 @@ export default function AssessmentDetailPage() {
             </div>
 
             <div className="mt-3 space-y-3 text-xs">
+              {!assessment.sample_data_path && (
+                <Alert tone="amber">
+                  No sample dataset ZIP is attached yet (cloned drafts clear the source ZIP to protect live
+                  variations).{' '}
+                  {isDraft
+                    ? 'Click “🎲 Regenerate CSVs” above to synthesize a fresh dataset before publishing.'
+                    : 'Candidates assigned to this variation will not see a sample data download.'}
+                </Alert>
+              )}
               <div>
                 <p className="mb-1.5 font-medium text-slate-600">Packaged CSV Tables (visible to candidates):</p>
-                <ul className="space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                  {(assessment.sample_data_files ?? []).map((f) => (
-                    <li key={f.filename} className="flex justify-between gap-2">
-                      <code className="font-mono text-emerald-700 dark:text-emerald-300">{f.filename}</code>
-                      <span className="text-slate-500">{f.rows.toLocaleString()} rows</span>
-                    </li>
-                  ))}
-                </ul>
+                {(assessment.sample_data_files ?? []).length > 0 ? (
+                  <ul className="space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                    {(assessment.sample_data_files ?? []).map((f) => (
+                      <li key={f.filename} className="flex justify-between gap-2">
+                        <code className="font-mono text-emerald-700 dark:text-emerald-300">{f.filename}</code>
+                        <span className="text-slate-500">{f.rows.toLocaleString()} rows</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50 p-2.5 text-slate-500">
+                    No packaged CSV files yet.
+                  </p>
+                )}
               </div>
 
               {genLog?.anomaly_manifest && genLog.anomaly_manifest.length > 0 && (
@@ -642,11 +699,113 @@ export default function AssessmentDetailPage() {
               isDraft={isDraft}
               busy={busyAction === `save-${q.id}` || busyAction === `regen-${q.id}`}
               onSave={(patch) => handleSaveQuestion(q, patch)}
-              onRegenerate={() => handleRegenerateQuestion(q.id)}
+              onRegenerate={() => openRegenerateQuestionModal(q.id)}
             />
           ))}
         </section>
       </main>
+
+      {/* Archive confirmation modal */}
+      <ConfirmModal
+        open={archiveConfirmOpen}
+        title="Archive Published Variation?"
+        confirmLabel="Archive variation"
+        confirmVariant="danger"
+        busy={busyAction === 'archived'}
+        onConfirm={() => void handleStatusChange('archived')}
+        onCancel={() => setArchiveConfirmOpen(false)}
+      >
+        <p className="text-sm text-slate-600">
+          Archiving <strong>{assessment.title}</strong> immediately locks out any assigned candidates who have not yet
+          submitted (you can restore it to Published at any time).
+        </p>
+        <Alert tone={activeCandidateCount > 0 ? 'rose' : 'amber'}>
+          Assigned candidates: <strong>{candidateCount}</strong> · Active unsubmitted candidates in window:{' '}
+          <strong>{activeCandidateCount}</strong>
+        </Alert>
+      </ConfirmModal>
+
+      {/* Soft-block modal when publishing without sample data */}
+      <ConfirmModal
+        open={publishNoDataConfirmOpen}
+        title="Publish Without Sample Data?"
+        confirmLabel="Publish without sample data"
+        confirmVariant="secondary"
+        busy={busyAction === 'published'}
+        onConfirm={() => void handleStatusChange('published', { allowMissingSampleData: true })}
+        onCancel={() => setPublishNoDataConfirmOpen(false)}
+      >
+        <Alert tone="amber">
+          This variation has Healthy 365 domain modules configured but <strong>no sample data ZIP</strong> attached
+          (cloned drafts clear the source ZIP automatically).
+        </Alert>
+        <p className="text-sm text-slate-600">
+          Recommended: cancel and click <strong>🎲 Regenerate CSVs</strong> in the Sample Data panel first, or confirm
+          below if this variation intentionally has no downloadable dataset.
+        </p>
+      </ConfirmModal>
+
+      {/* Delete variation confirmation modal */}
+      <ConfirmModal
+        open={deleteConfirmOpen}
+        title="Delete Variation Permanently?"
+        message={`Delete "${assessment.title}" permanently along with its questions, answer keys, and unshared sample data ZIP? This cannot be undone.`}
+        confirmLabel="Delete permanently"
+        confirmVariant="danger"
+        busy={busyAction === 'delete'}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => setDeleteConfirmOpen(false)}
+      />
+
+      {/* Regenerate question instructions modal */}
+      <Modal
+        open={Boolean(regenQuestionId)}
+        title={`Regenerate Question ${regenQuestionId ?? ''} with AI`}
+        onClose={() => {
+          if (!busyAction) setRegenQuestionId(null);
+        }}
+        maxWidth="max-w-lg"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleConfirmRegenerateQuestion();
+          }}
+          className="space-y-4"
+        >
+          <p className="text-sm text-slate-600">
+            Optionally provide instructions to steer the regenerated prompt, model answer, and keyword rubric for{' '}
+            <strong>{regenQuestionId}</strong> (leave blank for a fresh equivalent variation).
+          </p>
+          <div>
+            <label htmlFor="regen-instructions" className="block text-xs font-medium text-slate-700">
+              Optional regeneration instructions
+            </label>
+            <textarea
+              id="regen-instructions"
+              rows={4}
+              data-autofocus=""
+              value={regenInstructions}
+              onChange={(e) => setRegenInstructions(e.target.value)}
+              placeholder="e.g. Focus on late-arriving tracker syncs and deduplication window functions"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-surface p-2.5 text-sm text-slate-800"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setRegenQuestionId(null)}
+              disabled={Boolean(busyAction)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" disabled={Boolean(busyAction)}>
+              {busyAction ? 'Regenerating…' : `Regenerate ${regenQuestionId ?? ''}`}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

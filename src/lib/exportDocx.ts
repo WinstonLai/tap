@@ -449,9 +449,10 @@ export async function buildCandidateReportBlob(
         }),
       );
       for (const h of mark.rubric_hits) {
+        const fallbackNote = h.matchedViaFallback ? ' [matched in notes, not code]' : '';
         children.push(
           new Paragraph({
-            text: `${h.matched ? '✓' : '✗'} ${h.label} (${h.matched ? h.points : 0}/${h.points})`,
+            text: `${h.matched ? '✓' : '✗'} ${h.label} (${h.matched ? h.points : 0}/${h.points})${fallbackNote}`,
             bullet: { level: 0 },
           }),
         );
@@ -492,7 +493,12 @@ export async function buildSummaryReportBlob(
   marksByCandidate: Record<string, Record<string, Mark>>,
   assessmentsById: Record<string, Assessment | undefined>,
 ): Promise<Blob> {
-  const { rows, sectionCodes } = rankSummary(candidates, questionsByAssessment, marksByCandidate, assessmentsById);
+  const { rows, sectionCodes, isCrossVariation } = rankSummary(
+    candidates,
+    questionsByAssessment,
+    marksByCandidate,
+    assessmentsById,
+  );
 
   const headers = ['Rank', 'Candidate', 'Cycle / Variation', 'Status', ...sectionCodes.map((s) => `Sec ${s}`), 'Total', 'Active', 'Elapsed'];
 
@@ -544,7 +550,9 @@ export async function buildSummaryReportBlob(
         children: [
           new Paragraph({ text: title, heading: HeadingLevel.HEADING_1, spacing: { after: 140 } }),
           new Paragraph({
-            text: `Generated ${formatDateTime(new Date().toISOString())} · ${rows.length} candidate(s)`,
+            text: `Generated ${formatDateTime(new Date().toISOString())} · ${rows.length} candidate(s)${
+              isCrossVariation ? ' · Cross-variation view (ranks suppressed; filter to one variation to rank)' : ''
+            }`,
             spacing: { after: 180 },
           }),
           new Table({

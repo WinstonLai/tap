@@ -43,13 +43,13 @@ Free GitHub Pages requires a **public** repository. Assessment content and secre
 - `src/App.tsx` guards (`RequireAdmin`, `RequireCandidate`) handle UI redirects (scheduled → `ScheduledGate`, submitted → `/submitted`, reopened → `/`, disabled/expired → blocked), while Postgres RLS/RPCs enforce all access server-side.
 
 ### Multi-Variation Database & Storage Isolation
-- Migrations: `supabase/migrations/001_init.sql` and `002_hardening_triggers.sql` (both idempotent; apply in order).
-- `assessments` holds each recruitment-cycle variation (`status`: `draft | published | archived`).
+- Migrations: `supabase/migrations/001_init.sql`, `002_hardening_triggers.sql`, and `003_audit_hardening.sql` (all idempotent; apply in order). Rollback-wrapped RLS/RPC smoke tests live in `supabase/tests/rls_rpc_smoke.sql`.
+- `assessments` holds each recruitment-cycle variation (`status`: `draft | published | archived`). Archiving a `published` variation immediately locks out all assigned unsubmitted candidates (`candidate_has_access()` requires `a.status = 'published'`); restoring to `published` re-enables access.
 - `questions` and `answer_key` are keyed by `(assessment_id, id)`.
 - `candidates` references `assessments(id)` (`ON DELETE RESTRICT`) and has `unique (id, assessment_id)`.
 - `answers` and `marks` enforce compound FKs `(candidate_id, assessment_id) -> candidates(id, assessment_id)` and `(assessment_id, question_id) -> questions(assessment_id, id)`, making cross-variation answer writes impossible at the database level.
 - Storage policy `assessment_data_read` restricts candidates to only the exact `sample_data_path` of their own assigned `published` assessment while `candidate_has_access()` holds.
-- Hardening triggers in `002_hardening_triggers.sql`: per-row size & inline-PNG checks, server-stamped `candidates.started_at` on first answer write, server-stamped `answers.updated_at`, 15 MB per-candidate total stored answers cap (sized so ~20 candidates fit comfortably inside Supabase's 500 MB free DB), and delete protection on questions with existing answers/marks.
+- Hardening triggers & RPCs: `002_hardening_triggers.sql` enforces per-row size & inline-PNG checks, server-stamped `candidates.started_at` on first answer write, server-stamped `answers.updated_at`, 15 MB per-candidate total stored answers cap, and delete protection on questions with existing answers/marks. `003_audit_hardening.sql` adds the admin-only `admin_close_submission(p_candidate_id)` RPC (clamping `submitted_at` to `least(now(), access_expires_at)` and banking active time up to expiry so expired in-progress candidates can be scored and ranked) and clears unused `rich_text_html`/`rich_text_plain`/`diagram_png` columns.
 
 ### Shared Healthy 365 AI & Synthetic Data Engine (`supabase/functions/_shared/ai/`)
 **Important**: Files under `supabase/functions/_shared/ai/` are imported by **three** runtimes:
@@ -60,7 +60,7 @@ Free GitHub Pages requires a **public** repository. Assessment content and secre
 Therefore, keep everything in `supabase/functions/_shared/ai/` **pure TypeScript using Web standard APIs only** (`fetch`, `Uint8Array`, `TextEncoder`, `CompressionStream`) — zero Node-only (`node:fs`, `node:path`) or browser-only (`window`, `document`) imports!
 
 - **Domain modules** (`healthy365Domain.ts`): `heart_rate_mvpa` (`220 - age`, >=10 continuous mins at >=64% max HR, 150 min/week), `steps_nsc` (5k/7.5k/10k tiers, multi-tracker syncs), `meal_logging_edsh` (SG dishes, Nutri-Grade A–D, HCS QR scans), `goals_challenges`, `badges_healthpoints` (non-redeemable badge album vs redeemable Healthpoints ledger), `sleep_wellness` (7+ hrs).
-- **LLM providers** (`llmProviders.ts`): `gemini` (default), `openai`, `anthropic` via standard `fetch`.
+- **LLM providers & Edge secrets** (`llmProviders.ts`, `cors.ts`): `gemini` (default), `openai`, `anthropic` (`claude-sonnet-5-5` default) via standard `fetch`. Model overrides use `GEMINI_MODEL` / `OPENAI_MODEL` / `ANTHROPIC_MODEL` (or `AI_MODEL` for the default `AI_PROVIDER`). `ai-generate-assessment` enforces a shared 120 s overall LLM deadline across fallbacks and repair passes (inside Supabase's 150 s Edge Function limit) and returns HTTP `504` on timeout. Both Edge Functions support comma-separated `ALLOWED_ORIGIN` CORS configuration (defaulting to `*` with a startup warning if unset).
 - **Validation** (`validator.ts`): enforces `sum(max_score) === 100`, rubric sums match `max_score`, ReDoS-safe regexes, and self-checks (`model_answer_md >= 85%`, off-topic probe `<= 20%`).
 - **Deterministic synthesis** (`healthy365DataGen.ts`, `zipBuilder.ts`): Mulberry32 PRNG produces relational Healthy 365 CSVs + candidate-safe `DATA_DICTIONARY.md` + admin-only `anomalyManifest`, packaged into a `deflate-raw` ZIP.
 
@@ -70,8 +70,8 @@ Therefore, keep everything in `supabase/functions/_shared/ai/` **pure TypeScript
 - **Editors**: `RichTextEditor` (Tiptap + tables), `CodeEditor` (CodeMirror 6 SQL/PySpark), lazy `DiagramEditor` (Excalidraw).
 
 ### Marking, Reviewer Safety & Exports
-- **Never trust candidate-written derived fields**: `src/lib/marking.ts` derives plain text iteratively from `rich_text_json` (ignoring `rich_text_plain`), ignores deleted and `opacity === 0` diagram labels, and caps scans at `MAX_SCAN_CHARS = 20_000`. `ReviewPage` renders rich text from `rich_text_json` (`renderAnswerHtml`) and re-renders diagrams from `diagram_scene` (`renderSceneToPng`).
-- **Ranking & Exports**: `src/lib/summary.ts` applies competition ranking to **submitted & marked** candidates only; `src/lib/csv.ts` emits UTF-8 BOM and prefixes `= + - @` cells against formula injection; `src/lib/exportDocx.ts` generates per-candidate and summary `.docx` reports client-side.
+- **Never trust candidate-written derived fields**: The client no longer writes `diagram_png`, `rich_text_html`, or `rich_text_plain` (columns remain nullable for compatibility). `src/lib/marking.ts` derives plain text iteratively from `rich_text_json`, ignores deleted and `opacity === 0` diagram labels, caps scans at `MAX_SCAN_CHARS = 20_000`, and flags `code` rubric items that only matched via prose notes fallback (`matchedViaFallback: true`) so reviewers see a `"matched in notes, not code"` badge in `ReviewPage` and `.docx` exports. `ReviewPage` renders rich text from `rich_text_json` (`renderAnswerHtml`) and re-renders diagrams from `diagram_scene` (`renderSceneToPng`).
+- **Ranking & Exports**: `src/lib/summary.ts` applies competition ranking to **submitted & marked** candidates within a single variation only (suppressing ranks when `isCrossVariation` is true), tie-breaks on tamper-resistant server `elapsed` time first, emits UTF-8 BOM CSV with `= + - @` neutralization (`src/lib/csv.ts`), and generates per-candidate and summary `.docx` reports client-side (`src/lib/exportDocx.ts`).
 
 ## Gotchas & Conventions
 
@@ -82,5 +82,5 @@ Therefore, keep everything in `supabase/functions/_shared/ai/` **pure TypeScript
 - **Storage & error safety**: Always use `safeStorage` (`src/lib/safeStorage.ts`) instead of raw `localStorage`. Keep `ErrorBoundary` wrapping `<App />` in `src/main.tsx`.
 - **Production CSP (`csp.ts`)**: Injected on `vite build` only. Because AI calls run inside Supabase Edge Functions and Excalidraw fonts are self-hosted (`excalidrawFonts.ts`), `connect-src` only allows `'self'` and `VITE_SUPABASE_URL`. Keep `public/frame-guard.js` and `public/theme-init.js` external (CSP forbids inline scripts).
 - **Dark theme (`src/index.css`)**: Uses semantic surfaces (`bg-surface`, `bg-surface-raised`) and `.dark` palette remapping. Avoid hardcoded `bg-white` on cards/inputs; keep 600/700 text hues paired with explicit `dark:` variants.
-- **Dependency overrides**: `package.json` `overrides` pin patched versions under Excalidraw and `@tailwindcss/typography`. Do **not** run `npm audit fix --force` (it downgrades Excalidraw).
+- **Dependency overrides**: `package.json` `overrides` pin patched versions under Excalidraw and `@tailwindcss/typography`. Do **not** run `npm audit fix --force` (it downgrades Excalidraw). 4 upstream `low` advisories in `katex` (Excalidraw → mermaid) are accepted; CI runs `npm audit --omit=dev --audit-level=high` with SHA-pinned GitHub Actions.
 - **Deploy split**: `.github/workflows/deploy.yml` deploys only the static frontend. SQL migrations (`supabase/migrations/*.sql`) and Edge Functions (`supabase functions deploy admin-candidates` / `ai-generate-assessment`) must be applied to Supabase manually.

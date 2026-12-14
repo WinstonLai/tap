@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { errorMessage, supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
 import type { Answer, AnswerPatch, Assessment, CodeLanguage, Question } from '../../lib/types';
-import { formatDuration } from '../../lib/format';
+import { formatDateTimeSgt, formatDuration } from '../../lib/format';
+import { describeCandidateRpcError } from '../../lib/saveErrors';
 import { isAnswered } from '../../lib/marking';
 import { useActiveTimer } from '../../lib/useActiveTimer';
 import { useAutosave } from '../../lib/useAutosave';
@@ -16,6 +17,21 @@ import { Alert, Badge, Button, Markdown, Modal, Spinner } from '../../components
 const loadDiagramEditor = () => import('../../components/DiagramEditor');
 const DiagramEditor = lazy(loadDiagramEditor);
 
+const WARN_WINDOW_MS = 30 * 60 * 1000;
+const CRITICAL_WINDOW_MS = 5 * 60 * 1000;
+
+function formatRemainingWindow(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const days = Math.floor(totalSec / 86_400);
+  const hours = Math.floor((totalSec % 86_400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${String(mins).padStart(2, '0')}m`;
+  if (mins > 0) return `${mins}m ${String(secs).padStart(2, '0')}s`;
+  return `${secs}s`;
+}
+
 export default function AssessmentPage() {
   const { candidate, refreshCandidate, signOut } = useAuth();
   const navigate = useNavigate();
@@ -26,14 +42,43 @@ export default function AssessmentPage() {
   const [activeId, setActiveId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [assessmentUnavailable, setAssessmentUnavailable] = useState(false);
   const [recoveredCount, setRecoveredCount] = useState(0);
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [savingExit, setSavingExit] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const switchingRef = useRef(false);
+  const expiryRefreshedRef = useRef(false);
   const serverUpdatedAtRef = useRef<Record<string, string | null>>({});
 
-  const canEdit = Boolean(candidate && candidate.is_active && candidate.status !== 'submitted');
+  const expiresAtMs = candidate ? Date.parse(candidate.access_expires_at) : Number.NaN;
+  const remainingMs = Number.isFinite(expiresAtMs) ? expiresAtMs - nowMs : null;
+
+  const canEdit = Boolean(
+    candidate &&
+      candidate.is_active &&
+      candidate.status !== 'submitted' &&
+      !assessmentUnavailable &&
+      (remainingMs === null || remainingMs > 0),
+  );
+
+  // Live countdown to access_expires_at (30s cadence normally, 1s cadence within the final hour)
+  useEffect(() => {
+    if (!Number.isFinite(expiresAtMs)) return;
+    expiryRefreshedRef.current = false;
+    setNowMs(Date.now());
+    const tickMs = expiresAtMs - Date.now() <= 60 * 60 * 1000 ? 1000 : 30_000;
+    const id = window.setInterval(() => {
+      const current = Date.now();
+      setNowMs(current);
+      if (current >= expiresAtMs && !expiryRefreshedRef.current) {
+        expiryRefreshedRef.current = true;
+        void refreshCandidate();
+      }
+    }, tickMs);
+    return () => window.clearInterval(id);
+  }, [expiresAtMs, remainingMs !== null && remainingMs <= 60 * 60 * 1000, refreshCandidate]);
 
   const {
     status: saveStatus,
@@ -48,8 +93,12 @@ export default function AssessmentPage() {
   const { activeSeconds, isPaused, pause } = useActiveTimer({
     enabled: canEdit && !loading,
     initialSeconds: candidate?.active_seconds ?? 0,
-    onAccessError: () => {
-      void refreshCandidate();
+    onAccessError: (code) => {
+      if (code === 'ASSESSMENT_UNAVAILABLE') {
+        setAssessmentUnavailable(true);
+      } else {
+        void refreshCandidate();
+      }
     },
   });
 
@@ -69,6 +118,7 @@ export default function AssessmentPage() {
         setLoading(false);
         return;
       }
+      const assessmentData = (aRes.data as Assessment | null) ?? null;
       const qList = (qRes.data ?? []) as Question[];
       const serverMap: Record<string, Answer> = {};
       const updatedAtMap: Record<string, string | null> = {};
@@ -78,10 +128,11 @@ export default function AssessmentPage() {
       }
       serverUpdatedAtRef.current = updatedAtMap;
       const { merged, recoveredCount: rec } = recoverLocalEdits(serverMap);
-      setAssessment((aRes.data as Assessment | null) ?? null);
+      setAssessment(assessmentData);
       setQuestions(qList);
       setAnswers(merged);
       setRecoveredCount(rec);
+      setAssessmentUnavailable(!assessmentData || qList.length === 0);
       if (qList.length && !activeId) setActiveId(qList[0].id);
       setLoading(false);
     })();
@@ -206,14 +257,21 @@ export default function AssessmentPage() {
       }
       const { error } = await supabase.rpc('submit_assessment');
       if (error) {
-        setLoadError(await errorMessage(error));
+        const rawMsg = await errorMessage(error);
+        setLoadError(describeCandidateRpcError(rawMsg));
         setSubmitModalOpen(false);
+        if (/ASSESSMENT_UNAVAILABLE/i.test(rawMsg)) {
+          setAssessmentUnavailable(true);
+        } else if (/ACCESS_EXPIRED|ACCESS_NOT_STARTED/i.test(rawMsg)) {
+          void refreshCandidate();
+        }
         return;
       }
       await refreshCandidate();
       navigate('/submitted', { replace: true });
     } catch (e) {
-      setLoadError(await errorMessage(e));
+      const rawMsg = await errorMessage(e);
+      setLoadError(describeCandidateRpcError(rawMsg));
       setSubmitModalOpen(false);
     } finally {
       setSubmitting(false);
@@ -254,12 +312,58 @@ export default function AssessmentPage() {
     );
   }
 
+  if (assessmentUnavailable && !loadError) {
+    return (
+      <div className="min-h-screen">
+        <CandidateHeader
+          right={
+            <Button variant="secondary" size="sm" className="h-8 whitespace-nowrap" onClick={() => signOut()}>
+              Sign out
+            </Button>
+          }
+        />
+        <main className="mx-auto max-w-xl px-4 py-16">
+          <div className="rounded-xl border border-amber-200 bg-surface p-8 text-center shadow-sm">
+            <h1 className="text-xl font-bold text-slate-800">Assessment Currently Unavailable</h1>
+            <p className="mt-2 text-sm text-slate-600">
+              This assessment variation is not currently open (it may have been archived or paused by an administrator).
+              Any answers you already saved remain safely stored. Please contact the hiring team for assistance.
+            </p>
+            <div className="mt-6 flex justify-center gap-2">
+              <Button variant="secondary" onClick={() => window.location.reload()}>
+                Check again
+              </Button>
+              <Button variant="secondary" onClick={() => signOut()}>
+                Sign out
+              </Button>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  const deadlineChipTone =
+    remainingMs !== null && remainingMs <= CRITICAL_WINDOW_MS
+      ? 'border-rose-300 bg-rose-50 text-rose-800 dark:text-rose-300'
+      : remainingMs !== null && remainingMs <= WARN_WINDOW_MS
+        ? 'border-amber-300 bg-amber-50 text-amber-900 dark:text-amber-300'
+        : 'border-slate-200 bg-slate-50 text-slate-700';
+
   return (
     <div className="min-h-screen">
       <CandidateHeader
         subtitle={assessment?.cycle_name}
         right={
           <>
+            {remainingMs !== null && candidate && (
+              <span
+                className={`inline-flex h-8 items-center whitespace-nowrap rounded-lg border px-2.5 font-mono text-xs font-medium ${deadlineChipTone}`}
+                title={`Access closes at ${formatDateTimeSgt(candidate.access_expires_at)}`}
+              >
+                {remainingMs > 0 ? `Closes in ${formatRemainingWindow(remainingMs)}` : 'Access closed'}
+              </span>
+            )}
             <span className="hidden h-8 items-center whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 font-mono text-xs text-slate-700 sm:inline-flex">
               {isPaused ? 'Paused' : 'Active'}: {formatDuration(activeSeconds)}
             </span>
@@ -363,6 +467,13 @@ export default function AssessmentPage() {
 
         {/* Main question editor */}
         <main className="space-y-4">
+          {remainingMs !== null && remainingMs > 0 && remainingMs <= WARN_WINDOW_MS && candidate && (
+            <Alert tone={remainingMs <= CRITICAL_WINDOW_MS ? 'rose' : 'amber'}>
+              Your access window closes in <strong>{formatRemainingWindow(remainingMs)}</strong> (
+              {formatDateTimeSgt(candidate.access_expires_at)}). Please review and submit your assessment before access
+              expires.
+            </Alert>
+          )}
           {loadError && <Alert tone="rose">{loadError}</Alert>}
           {saveError && <Alert tone={hasPermanentError ? 'rose' : 'amber'}>{saveError}</Alert>}
           {recoveredCount > 0 && (
@@ -420,13 +531,7 @@ export default function AssessmentPage() {
                         key={`${currentQ.id}-notes`}
                         value={answers[currentQ.id]?.rich_text_json ?? null}
                         disabled={!canEdit}
-                        onChange={({ json, html, plain }) =>
-                          updateAnswer(
-                            currentQ.id,
-                            { rich_text_json: json, rich_text_html: html, rich_text_plain: plain },
-                            'main',
-                          )
-                        }
+                        onChange={({ json }) => updateAnswer(currentQ.id, { rich_text_json: json }, 'main')}
                       />
                     </div>
                   </>
@@ -452,8 +557,8 @@ export default function AssessmentPage() {
                           key={`${currentQ.id}-diagram`}
                           initialScene={answers[currentQ.id]?.diagram_scene ?? null}
                           disabled={!canEdit}
-                          onSaveDiagram={(diagram_scene, diagram_png) =>
-                            updateAnswer(currentQ.id, { diagram_scene, diagram_png }, 'diagram')
+                          onSaveDiagram={(diagram_scene) =>
+                            updateAnswer(currentQ.id, { diagram_scene }, 'diagram')
                           }
                         />
                       </Suspense>
@@ -466,13 +571,7 @@ export default function AssessmentPage() {
                         key={`${currentQ.id}-desc`}
                         value={answers[currentQ.id]?.rich_text_json ?? null}
                         disabled={!canEdit}
-                        onChange={({ json, html, plain }) =>
-                          updateAnswer(
-                            currentQ.id,
-                            { rich_text_json: json, rich_text_html: html, rich_text_plain: plain },
-                            'main',
-                          )
-                        }
+                        onChange={({ json }) => updateAnswer(currentQ.id, { rich_text_json: json }, 'main')}
                       />
                     </div>
                   </>
@@ -485,13 +584,7 @@ export default function AssessmentPage() {
                       key={`${currentQ.id}-rt`}
                       value={answers[currentQ.id]?.rich_text_json ?? null}
                       disabled={!canEdit}
-                      onChange={({ json, html, plain }) =>
-                        updateAnswer(
-                          currentQ.id,
-                          { rich_text_json: json, rich_text_html: html, rich_text_plain: plain },
-                          'main',
-                        )
-                      }
+                      onChange={({ json }) => updateAnswer(currentQ.id, { rich_text_json: json }, 'main')}
                     />
                   </div>
                 )}

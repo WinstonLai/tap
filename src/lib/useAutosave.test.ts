@@ -1,0 +1,251 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Answer } from './types';
+
+const { upsertMock } = vi.hoisted(() => ({
+  upsertMock: vi.fn(),
+}));
+
+vi.mock('./supabase', () => ({
+  supabase: {
+    from: vi.fn(() => ({
+      upsert: upsertMock,
+    })),
+  },
+}));
+
+import { useAutosave } from './useAutosave';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+type AutosaveApi = ReturnType<typeof useAutosave>;
+
+function mountAutosave(candidateId: string, assessmentId: string, canEdit = true) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root: Root = createRoot(container);
+  let latest!: AutosaveApi;
+
+  function Harness() {
+    latest = useAutosave(candidateId, assessmentId, canEdit);
+    return null;
+  }
+
+  act(() => {
+    root.render(createElement(Harness));
+  });
+
+  return {
+    get api() {
+      return latest;
+    },
+    unmount() {
+      act(() => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+describe('useAutosave', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    upsertMock.mockReset();
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    window.localStorage.clear();
+  });
+
+  it('isolates permanent diagram errors from main channel saves and clears error on new edit', async () => {
+    upsertMock.mockImplementation(async (row: Record<string, unknown>) => {
+      if ('diagram_scene' in row) {
+        return { error: { code: '23514', message: 'answers_total_size_limit' } };
+      }
+      return { error: null };
+    });
+
+    const h = mountAutosave('cand-1', 'assess-1', true);
+    try {
+      act(() => {
+        h.api.enqueue('C1', { diagram_scene: { elements: [{ id: 'huge' }] } }, 'diagram', 100);
+        h.api.enqueue('C1', { code: 'SELECT 1' }, 'main', 100);
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+      });
+
+      expect(upsertMock).toHaveBeenCalledTimes(2);
+      expect(h.api.hasPermanentError).toBe(true);
+      expect(h.api.status).toBe('permanent_error');
+      expect(h.api.errorText).toContain('15 MB');
+
+      const blocked = await act(async () => h.api.flushAll());
+      expect(blocked.ok).toBe(false);
+      expect(blocked.hasPermanentError).toBe(true);
+      expect(blocked.failedKeys).toContain('C1:diagram');
+
+      // Shrinking the diagram clears permanent error and succeeds
+      upsertMock.mockResolvedValue({ error: null });
+      act(() => {
+        h.api.enqueue('C1', { diagram_scene: { elements: [] } }, 'diagram', 50);
+      });
+      const recovered = await act(async () => h.api.flushAll());
+      expect(recovered.ok).toBe(true);
+      expect(h.api.hasPermanentError).toBe(false);
+      expect(h.api.status).toBe('saved');
+    } finally {
+      h.unmount();
+    }
+  });
+
+  it('serializes edits arriving while a save for the same key is in flight', async () => {
+    let resolveFirst!: (val: { error: null }) => void;
+    const firstPromise = new Promise<{ error: null }>((r) => {
+      resolveFirst = r;
+    });
+    upsertMock.mockReturnValueOnce(firstPromise).mockResolvedValueOnce({ error: null });
+
+    const h = mountAutosave('cand-2', 'assess-1', true);
+    try {
+      act(() => {
+        h.api.enqueue('A1', { code: 'v1' }, 'main', 100);
+      });
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(upsertMock).toHaveBeenCalledTimes(1);
+      expect(upsertMock.mock.calls[0][0].code).toBe('v1');
+
+      // New edit arrives while v1 is still in flight
+      act(() => {
+        h.api.enqueue('A1', { code: 'v2' }, 'main', 500);
+      });
+      expect(upsertMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveFirst({ error: null });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // v2 flushes immediately after v1 completes
+      expect(upsertMock).toHaveBeenCalledTimes(2);
+      expect(upsertMock.mock.calls[1][0].code).toBe('v2');
+      expect(h.api.status).toBe('saved');
+    } finally {
+      h.unmount();
+    }
+  });
+
+  it('retries transient failures with exponential backoff and flushes on online event', async () => {
+    upsertMock
+      .mockResolvedValueOnce({ error: { message: 'Failed to fetch' } })
+      .mockResolvedValueOnce({ error: null });
+
+    const h = mountAutosave('cand-3', 'assess-1', true);
+    try {
+      act(() => {
+        h.api.enqueue('B1', { code: 'SELECT * FROM daily_steps' }, 'main', 50);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(50);
+        await Promise.resolve();
+      });
+
+      expect(h.api.status).toBe('error');
+      expect(h.api.hasUnsavedChanges()).toBe(true);
+
+      // Exponential backoff triggers after 3000ms
+      await act(async () => {
+        vi.advanceTimersByTime(3000);
+        await Promise.resolve();
+      });
+
+      expect(upsertMock).toHaveBeenCalledTimes(2);
+      expect(h.api.status).toBe('saved');
+      expect(h.api.hasUnsavedChanges()).toBe(false);
+    } finally {
+      h.unmount();
+    }
+  });
+
+  it('recovers newer localStorage edits and discards stale ones', async () => {
+    upsertMock.mockResolvedValue({ error: null });
+    const key = 'h365_pending_cand-4_assess-1';
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({
+        'A1:main': {
+          questionId: 'A1',
+          channel: 'main',
+          patch: { code: 'LOCAL NEWER' },
+          editedAt: Date.parse('2026-10-10T10:10:00Z'),
+          baseServerUpdatedAt: '2026-10-10T10:00:00Z',
+        },
+        'A2:main': {
+          questionId: 'A2',
+          channel: 'main',
+          patch: { code: 'LOCAL STALE' },
+          editedAt: Date.parse('2026-10-10T09:00:00Z'),
+          baseServerUpdatedAt: '2026-10-10T08:00:00Z',
+        },
+      }),
+    );
+
+    const serverAnswers: Record<string, Answer> = {
+      A1: {
+        candidate_id: 'cand-4',
+        assessment_id: 'assess-1',
+        question_id: 'A1',
+        rich_text_json: null,
+        rich_text_html: null,
+        rich_text_plain: null,
+        code: 'SERVER OLD',
+        code_language: 'sql',
+        diagram_scene: null,
+        diagram_png: null,
+        updated_at: '2026-10-10T10:00:00Z',
+      },
+      A2: {
+        candidate_id: 'cand-4',
+        assessment_id: 'assess-1',
+        question_id: 'A2',
+        rich_text_json: null,
+        rich_text_html: null,
+        rich_text_plain: null,
+        code: 'SERVER NEWER',
+        code_language: 'sql',
+        diagram_scene: null,
+        diagram_png: null,
+        updated_at: '2026-10-10T10:05:00Z',
+      },
+    };
+
+    const h = mountAutosave('cand-4', 'assess-1', true);
+    try {
+      let result!: { merged: Record<string, Answer>; recoveredCount: number };
+      act(() => {
+        result = h.api.recoverLocalEdits(serverAnswers);
+      });
+      expect(result.recoveredCount).toBe(1);
+      expect(result.merged.A1.code).toBe('LOCAL NEWER');
+      expect(result.merged.A2.code).toBe('SERVER NEWER');
+
+      await act(async () => {
+        vi.advanceTimersByTime(250);
+        await Promise.resolve();
+      });
+      expect(upsertMock).toHaveBeenCalledTimes(1);
+      expect(upsertMock.mock.calls[0][0].question_id).toBe('A1');
+      expect(upsertMock.mock.calls[0][0].code).toBe('LOCAL NEWER');
+    } finally {
+      h.unmount();
+    }
+  });
+});

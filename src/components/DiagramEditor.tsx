@@ -5,7 +5,6 @@ import '@excalidraw/excalidraw/index.css';
 import type { DiagramScene } from '../lib/types';
 import { configureExcalidrawAssets } from '../lib/excalidrawAssets';
 import { sanitizeDiagramScene } from '../lib/diagramScene';
-import { renderSceneToPng } from '../lib/diagramSnapshot';
 import { registerDiagramFlusher } from '../lib/diagramFlush';
 import { useTheme } from '../lib/theme';
 import {
@@ -31,7 +30,7 @@ configureExcalidrawAssets();
 export interface DiagramEditorProps {
   initialScene: DiagramScene | null;
   disabled?: boolean;
-  onSaveDiagram: (scene: DiagramScene, pngDataUrl: string | null) => void;
+  onSaveDiagram: (scene: DiagramScene) => void;
 }
 
 function CrowFootGlyph({ id }: { id: CrowFootCardinality }) {
@@ -147,8 +146,6 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
     }
   }, []);
 
-  const inFlightCommitRef = useRef<Promise<void> | null>(null);
-  const commitSeqRef = useRef(0);
   const readyRafRef = useRef<[number, number]>([0, 0]);
   const mountedRef = useRef(true);
 
@@ -188,43 +185,10 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
     }, 1200);
   };
 
-  const commitLatest = async (): Promise<void> => {
-    // Wait for any in-flight export so flushAllDiagrams() never resolves early or lets a stale export win
-    if (inFlightCommitRef.current) {
-      await inFlightCommitRef.current;
-      if (dirtyRef.current) {
-        return commitLatest();
-      }
-      return;
-    }
+  const commitLatest = () => {
     if (!dirtyRef.current || !latestSceneRef.current) return;
-
-    const run = (async () => {
-      while (dirtyRef.current && latestSceneRef.current) {
-        dirtyRef.current = false;
-        const scene = latestSceneRef.current;
-        const seq = ++commitSeqRef.current;
-        try {
-          const png = await renderSceneToPng(scene);
-          if (seq === commitSeqRef.current) {
-            onSaveRef.current(scene, png);
-          }
-        } catch {
-          if (seq === commitSeqRef.current) {
-            onSaveRef.current(scene, null);
-          }
-        }
-      }
-    })();
-
-    inFlightCommitRef.current = run;
-    try {
-      await run;
-    } finally {
-      if (inFlightCommitRef.current === run) {
-        inFlightCommitRef.current = null;
-      }
-    }
+    dirtyRef.current = false;
+    onSaveRef.current(latestSceneRef.current);
   };
 
   useEffect(() => {
@@ -234,9 +198,9 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
           window.clearTimeout(timerRef.current);
           timerRef.current = null;
         }
-        await commitLatest();
+        commitLatest();
       },
-      () => dirtyRef.current || Boolean(inFlightCommitRef.current),
+      () => dirtyRef.current,
     );
     return () => {
       unregister();
@@ -244,7 +208,7 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
         window.clearTimeout(timerRef.current);
         timerRef.current = null;
       }
-      void commitLatest();
+      commitLatest();
     };
   }, []);
 

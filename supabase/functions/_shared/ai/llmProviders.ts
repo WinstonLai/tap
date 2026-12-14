@@ -10,7 +10,24 @@ export interface LlmConfig {
   temperature?: number;
   jsonSchema?: Record<string, unknown>;
   timeoutMs?: number;
+  /** Optional absolute epoch-ms deadline shared across retries/fallbacks & multi-stage calls. */
+  deadlineMs?: number;
+  /** Optional parent AbortSignal to cancel in-flight LLM requests. */
+  signal?: AbortSignal;
+  /** Disable Gemini fallback model cascade (e.g. for targeted repair passes). */
+  disableFallbacks?: boolean;
 }
+
+export class LlmTimeoutError extends Error {
+  readonly isTimeout = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'LlmTimeoutError';
+  }
+}
+
+export const MIN_ATTEMPT_BUDGET_MS = 15_000;
+const GEMINI_FALLBACK_PER_ATTEMPT_MS = 55_000;
 
 export interface LlmCompletionResult {
   provider: AiProviderName;
@@ -21,7 +38,7 @@ export interface LlmCompletionResult {
 export const DEFAULT_MODELS: Record<AiProviderName, string> = {
   gemini: 'gemini-3.6-flash',
   openai: 'gpt-4.1-mini',
-  anthropic: 'claude-sonnet-4-20250514',
+  anthropic: 'claude-sonnet-5-5',
 };
 
 export const GEMINI_FALLBACK_MODELS = ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'] as const;
@@ -144,11 +161,54 @@ function redactSecret(message: string, secret: string): string {
   return out;
 }
 
-function buildTimeoutSignal(timeoutMs: number): AbortSignal | undefined {
-  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-    return AbortSignal.timeout(timeoutMs);
+function buildAttemptSignal(
+  attemptMs: number,
+  parentSignal?: AbortSignal,
+): { signal: AbortSignal; cleanup: () => void; didTimeout: () => boolean } {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => {
+    controller.abort(parentSignal?.reason ?? new LlmTimeoutError('LLM request aborted by deadline'));
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      onParentAbort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
   }
-  return undefined;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new LlmTimeoutError(`LLM request timed out after ${Math.round(attemptMs / 1000)}s`));
+  }, Math.max(1, attemptMs));
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut || Boolean(parentSignal?.aborted),
+    cleanup: () => {
+      clearTimeout(timer);
+      if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
+
+function resolveAttemptTimeout(
+  perAttemptCapMs: number,
+  deadlineMs: number | undefined,
+  parentSignal: AbortSignal | undefined,
+  label: string,
+): number {
+  if (parentSignal?.aborted) {
+    throw new LlmTimeoutError(`${label} cancelled because the overall time budget expired.`);
+  }
+  if (deadlineMs === undefined) return perAttemptCapMs;
+  const remaining = deadlineMs - Date.now();
+  if (remaining < MIN_ATTEMPT_BUDGET_MS) {
+    throw new LlmTimeoutError(
+      `${label} skipped: only ${Math.max(0, Math.round(remaining / 1000))}s remaining in the overall time budget.`,
+    );
+  }
+  return Math.min(perAttemptCapMs, remaining);
 }
 
 export async function callLlmJson(
@@ -168,20 +228,33 @@ export async function callLlmJson(
   if (config.provider === 'gemini') {
     const requestedModel = model.replace(/^models\//, '');
     const modelsToTry =
-      !config.model || requestedModel === DEFAULT_MODELS.gemini
+      !config.disableFallbacks && (!config.model || requestedModel === DEFAULT_MODELS.gemini)
         ? [requestedModel, ...GEMINI_FALLBACK_MODELS.filter((m) => m !== requestedModel)]
         : [requestedModel];
 
+    // When cascading across multiple Gemini models under a shared deadline, cap each attempt
+    // so a hung primary still leaves budget for a fallback inside the Edge Function limit.
+    const perAttemptCap =
+      config.timeoutMs ?? (modelsToTry.length > 1 && config.deadlineMs ? GEMINI_FALLBACK_PER_ATTEMPT_MS : timeoutMs);
+
     let lastError = 'Gemini request failed.';
+    let lastTimedOut = false;
     for (let idx = 0; idx < modelsToTry.length; idx++) {
       const geminiModel = modelsToTry[idx];
       const hasFallback = idx < modelsToTry.length - 1;
+      const attemptMs = resolveAttemptTimeout(
+        perAttemptCap,
+        config.deadlineMs,
+        config.signal,
+        `Gemini (${geminiModel})`,
+      );
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`;
+      const attempt = buildAttemptSignal(attemptMs, config.signal);
       let res: Response;
       try {
         res = await fetchImpl(endpoint, {
           method: 'POST',
-          signal: buildTimeoutSignal(timeoutMs),
+          signal: attempt.signal,
           headers: {
             'Content-Type': 'application/json',
             'x-goog-api-key': config.apiKey,
@@ -199,47 +272,75 @@ export async function callLlmJson(
           }),
         });
       } catch (err) {
+        const timedOut = attempt.didTimeout() || err instanceof LlmTimeoutError;
+        attempt.cleanup();
+        lastTimedOut = timedOut;
         const msg = redactSecret(err instanceof Error ? err.message : String(err), config.apiKey);
         lastError = `Gemini request failed (${geminiModel}): ${msg}`;
-        if (hasFallback) continue;
+        const hasBudgetForFallback =
+          !config.signal?.aborted &&
+          (config.deadlineMs === undefined || config.deadlineMs - Date.now() >= MIN_ATTEMPT_BUDGET_MS);
+        if (hasFallback && hasBudgetForFallback) continue;
+        if (timedOut) throw new LlmTimeoutError(lastError);
         throw new Error(lastError);
       }
-      if (!res.ok) {
-        const errText = redactSecret(await res.text(), config.apiKey);
-        lastError = `Gemini API error (${res.status}): ${errText.slice(0, 400)}`;
-        // On transient capacity/rate-limit/5xx spikes, try the next fallback model immediately.
-        if ((res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) && hasFallback) {
-          continue;
+      try {
+        if (!res.ok) {
+          const errText = redactSecret(await res.text(), config.apiKey);
+          lastError = `Gemini API error (${res.status}): ${errText.slice(0, 400)}`;
+          lastTimedOut = res.status === 504;
+          const hasBudgetForFallback =
+            !config.signal?.aborted &&
+            (config.deadlineMs === undefined || config.deadlineMs - Date.now() >= MIN_ATTEMPT_BUDGET_MS);
+          // On transient capacity/rate-limit/5xx spikes, try the next fallback model if time budget allows.
+          if (
+            (res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) &&
+            hasFallback &&
+            hasBudgetForFallback
+          ) {
+            continue;
+          }
+          if (res.status === 504) throw new LlmTimeoutError(lastError);
+          throw new Error(lastError);
         }
-        throw new Error(lastError);
+        const data = (await res.json()) as {
+          candidates?: Array<{
+            finishReason?: string;
+            content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+          }>;
+        };
+        const candidate = data.candidates?.[0];
+        const rawText =
+          candidate?.content?.parts
+            ?.filter((p) => !p.thought)
+            .map((p) => p.text ?? '')
+            .join('') ?? '';
+        if (!rawText) throw new Error('Gemini returned an empty response.');
+        if (candidate?.finishReason === 'MAX_TOKENS') {
+          throw new Error(`Gemini (${geminiModel}) hit MAX_TOKENS before completing the JSON response. Try fewer questions or retry.`);
+        }
+        return { provider: 'gemini', model: geminiModel, rawText };
+      } catch (err) {
+        if (attempt.didTimeout() && !(err instanceof LlmTimeoutError)) {
+          throw new LlmTimeoutError(`Gemini request timed out while reading response (${geminiModel}).`);
+        }
+        throw err;
+      } finally {
+        attempt.cleanup();
       }
-      const data = (await res.json()) as {
-        candidates?: Array<{
-          finishReason?: string;
-          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-        }>;
-      };
-      const candidate = data.candidates?.[0];
-      const rawText =
-        candidate?.content?.parts
-          ?.filter((p) => !p.thought)
-          .map((p) => p.text ?? '')
-          .join('') ?? '';
-      if (!rawText) throw new Error('Gemini returned an empty response.');
-      if (candidate?.finishReason === 'MAX_TOKENS') {
-        throw new Error(`Gemini (${geminiModel}) hit MAX_TOKENS before completing the JSON response. Try fewer questions or retry.`);
-      }
-      return { provider: 'gemini', model: geminiModel, rawText };
     }
+    if (lastTimedOut) throw new LlmTimeoutError(lastError);
     throw new Error(lastError);
   }
 
   if (config.provider === 'openai') {
+    const attemptMs = resolveAttemptTimeout(timeoutMs, config.deadlineMs, config.signal, `OpenAI (${model})`);
+    const attempt = buildAttemptSignal(attemptMs, config.signal);
     let res: Response;
     try {
       res = await fetchImpl('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
-        signal: buildTimeoutSignal(timeoutMs),
+        signal: attempt.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${config.apiKey}`,
@@ -256,30 +357,47 @@ export async function callLlmJson(
         }),
       });
     } catch (err) {
-      throw new Error(`OpenAI request failed: ${redactSecret(err instanceof Error ? err.message : String(err), config.apiKey)}`);
+      const timedOut = attempt.didTimeout() || err instanceof LlmTimeoutError;
+      attempt.cleanup();
+      const msg = `OpenAI request failed: ${redactSecret(err instanceof Error ? err.message : String(err), config.apiKey)}`;
+      if (timedOut) throw new LlmTimeoutError(msg);
+      throw new Error(msg);
     }
-    if (!res.ok) {
-      const errText = redactSecret(await res.text(), config.apiKey);
-      throw new Error(`OpenAI API error (${res.status}): ${errText.slice(0, 400)}`);
+    try {
+      if (!res.ok) {
+        const errText = redactSecret(await res.text(), config.apiKey);
+        const msg = `OpenAI API error (${res.status}): ${errText.slice(0, 400)}`;
+        if (res.status === 504) throw new LlmTimeoutError(msg);
+        throw new Error(msg);
+      }
+      const data = (await res.json()) as {
+        choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
+      };
+      const choice = data.choices?.[0];
+      const rawText = choice?.message?.content ?? '';
+      if (!rawText) throw new Error('OpenAI returned an empty response.');
+      if (choice?.finish_reason === 'length') {
+        throw new Error(`OpenAI (${model}) hit max token limit before completing the JSON response. Try fewer questions or retry.`);
+      }
+      return { provider: 'openai', model, rawText };
+    } catch (err) {
+      if (attempt.didTimeout() && !(err instanceof LlmTimeoutError)) {
+        throw new LlmTimeoutError(`OpenAI request timed out while reading response (${model}).`);
+      }
+      throw err;
+    } finally {
+      attempt.cleanup();
     }
-    const data = (await res.json()) as {
-      choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
-    };
-    const choice = data.choices?.[0];
-    const rawText = choice?.message?.content ?? '';
-    if (!rawText) throw new Error('OpenAI returned an empty response.');
-    if (choice?.finish_reason === 'length') {
-      throw new Error(`OpenAI (${model}) hit max token limit before completing the JSON response. Try fewer questions or retry.`);
-    }
-    return { provider: 'openai', model, rawText };
   }
 
   if (config.provider === 'anthropic') {
+    const attemptMs = resolveAttemptTimeout(timeoutMs, config.deadlineMs, config.signal, `Anthropic (${model})`);
+    const attempt = buildAttemptSignal(attemptMs, config.signal);
     let res: Response;
     try {
       res = await fetchImpl('https://api.anthropic.com/v1/messages', {
         method: 'POST',
-        signal: buildTimeoutSignal(timeoutMs),
+        signal: attempt.signal,
         headers: {
           'Content-Type': 'application/json',
           'x-api-key': config.apiKey,
@@ -294,22 +412,37 @@ export async function callLlmJson(
         }),
       });
     } catch (err) {
-      throw new Error(`Anthropic request failed: ${redactSecret(err instanceof Error ? err.message : String(err), config.apiKey)}`);
+      const timedOut = attempt.didTimeout() || err instanceof LlmTimeoutError;
+      attempt.cleanup();
+      const msg = `Anthropic request failed: ${redactSecret(err instanceof Error ? err.message : String(err), config.apiKey)}`;
+      if (timedOut) throw new LlmTimeoutError(msg);
+      throw new Error(msg);
     }
-    if (!res.ok) {
-      const errText = redactSecret(await res.text(), config.apiKey);
-      throw new Error(`Anthropic API error (${res.status}): ${errText.slice(0, 400)}`);
+    try {
+      if (!res.ok) {
+        const errText = redactSecret(await res.text(), config.apiKey);
+        const msg = `Anthropic API error (${res.status}): ${errText.slice(0, 400)}`;
+        if (res.status === 504) throw new LlmTimeoutError(msg);
+        throw new Error(msg);
+      }
+      const data = (await res.json()) as {
+        stop_reason?: string;
+        content?: Array<{ type?: string; text?: string }>;
+      };
+      const rawText = data.content?.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('') ?? '';
+      if (!rawText) throw new Error('Anthropic returned an empty response.');
+      if (data.stop_reason === 'max_tokens') {
+        throw new Error(`Anthropic (${model}) hit max_tokens before completing the JSON response. Try fewer questions or retry.`);
+      }
+      return { provider: 'anthropic', model, rawText };
+    } catch (err) {
+      if (attempt.didTimeout() && !(err instanceof LlmTimeoutError)) {
+        throw new LlmTimeoutError(`Anthropic request timed out while reading response (${model}).`);
+      }
+      throw err;
+    } finally {
+      attempt.cleanup();
     }
-    const data = (await res.json()) as {
-      stop_reason?: string;
-      content?: Array<{ type?: string; text?: string }>;
-    };
-    const rawText = data.content?.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('') ?? '';
-    if (!rawText) throw new Error('Anthropic returned an empty response.');
-    if (data.stop_reason === 'max_tokens') {
-      throw new Error(`Anthropic (${model}) hit max_tokens before completing the JSON response. Try fewer questions or retry.`);
-    }
-    return { provider: 'anthropic', model, rawText };
   }
 
   throw new Error(`Unsupported AI provider: ${String(config.provider)}`);
