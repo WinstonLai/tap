@@ -147,6 +147,38 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
     }
   }, []);
 
+  const inFlightCommitRef = useRef<Promise<void> | null>(null);
+  const commitSeqRef = useRef(0);
+  const readyRafRef = useRef<[number, number]>([0, 0]);
+  const mountedRef = useRef(true);
+
+  const fingerprintScene = (scene: DiagramScene | null | undefined): string => {
+    if (!scene || !Array.isArray(scene.elements)) return '';
+    const elPart = scene.elements
+      .map((el) => `${String(el.id ?? '')}:${String(el.version ?? '')}:${String(el.versionNonce ?? '')}`)
+      .join('|');
+    const filePart = Object.keys(scene.files ?? {}).sort().join(',');
+    const bg = typeof scene.appState?.viewBackgroundColor === 'string' ? scene.appState.viewBackgroundColor : '';
+    return `${elPart}#${filePart}#${bg}`;
+  };
+
+  const lastCommittedFingerprintRef = useRef<string>(
+    fingerprintScene(
+      initialScene
+        ? sanitizeDiagramScene(initialScene.elements, initialScene.appState, initialScene.files)
+        : null,
+    ),
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (readyRafRef.current[0]) window.cancelAnimationFrame(readyRafRef.current[0]);
+      if (readyRafRef.current[1]) window.cancelAnimationFrame(readyRafRef.current[1]);
+    };
+  }, []);
+
   const scheduleCommit = () => {
     dirtyRef.current = true;
     if (timerRef.current) window.clearTimeout(timerRef.current);
@@ -156,26 +188,56 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
     }, 1200);
   };
 
-  const commitLatest = async () => {
+  const commitLatest = async (): Promise<void> => {
+    // Wait for any in-flight export so flushAllDiagrams() never resolves early or lets a stale export win
+    if (inFlightCommitRef.current) {
+      await inFlightCommitRef.current;
+      if (dirtyRef.current) {
+        return commitLatest();
+      }
+      return;
+    }
     if (!dirtyRef.current || !latestSceneRef.current) return;
-    dirtyRef.current = false;
-    const scene = latestSceneRef.current;
+
+    const run = (async () => {
+      while (dirtyRef.current && latestSceneRef.current) {
+        dirtyRef.current = false;
+        const scene = latestSceneRef.current;
+        const seq = ++commitSeqRef.current;
+        try {
+          const png = await renderSceneToPng(scene);
+          if (seq === commitSeqRef.current) {
+            onSaveRef.current(scene, png);
+          }
+        } catch {
+          if (seq === commitSeqRef.current) {
+            onSaveRef.current(scene, null);
+          }
+        }
+      }
+    })();
+
+    inFlightCommitRef.current = run;
     try {
-      const png = await renderSceneToPng(scene);
-      onSaveRef.current(scene, png);
-    } catch {
-      onSaveRef.current(scene, null);
+      await run;
+    } finally {
+      if (inFlightCommitRef.current === run) {
+        inFlightCommitRef.current = null;
+      }
     }
   };
 
   useEffect(() => {
-    const unregister = registerDiagramFlusher(async () => {
-      if (timerRef.current) {
-        window.clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-      await commitLatest();
-    });
+    const unregister = registerDiagramFlusher(
+      async () => {
+        if (timerRef.current) {
+          window.clearTimeout(timerRef.current);
+          timerRef.current = null;
+        }
+        await commitLatest();
+      },
+      () => dirtyRef.current || Boolean(inFlightCommitRef.current),
+    );
     return () => {
       unregister();
       if (timerRef.current) {
@@ -342,15 +404,22 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
     return () => window.clearTimeout(fallback);
   }, []);
 
-  // Lock page scroll while full-screen and refresh Excalidraw viewport offsets after layout changes.
+  // Lock page scroll while full-screen, handle Escape to exit, and refresh Excalidraw viewport offsets.
   useEffect(() => {
     if (isFullscreen) {
       const prevOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape' && !tableModalOpen && !linkModalOpen) {
+          setIsFullscreen(false);
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
       const raf = window.requestAnimationFrame(() => {
         apiRef.current?.refresh();
       });
       return () => {
+        window.removeEventListener('keydown', onKeyDown);
         window.cancelAnimationFrame(raf);
         document.body.style.overflow = prevOverflow;
       };
@@ -359,7 +428,7 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
       apiRef.current?.refresh();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [isFullscreen]);
+  }, [isFullscreen, linkModalOpen, tableModalOpen]);
 
   const activePreset = activeCardinality ? CROWFOOT_PRESETS.find((p) => p.id === activeCardinality) : null;
 
@@ -492,8 +561,10 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
               apiRef.current = api;
               if (!readyScheduledRef.current) {
                 readyScheduledRef.current = true;
-                window.requestAnimationFrame(() => {
-                  window.requestAnimationFrame(() => setCanvasReady(true));
+                readyRafRef.current[0] = window.requestAnimationFrame(() => {
+                  readyRafRef.current[1] = window.requestAnimationFrame(() => {
+                    if (mountedRef.current) setCanvasReady(true);
+                  });
                 });
               }
             }}
@@ -507,13 +578,17 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
                 appState as unknown as Record<string, unknown>,
                 files as unknown as Record<string, unknown>,
               );
-              latestSceneRef.current = nextScene;
               const detected = listCanvasErdTables(nextScene.elements);
               setCanvasTables((prev) =>
                 prev.length === detected.length && prev.every((t, i) => t.id === detected[i]?.id && t.name === detected[i]?.name)
                   ? prev
                   : detected,
               );
+              // Ignore mount / pan / zoom / selection onChange events when no elements or files actually changed
+              const fp = fingerprintScene(nextScene);
+              if (fp === lastCommittedFingerprintRef.current) return;
+              lastCommittedFingerprintRef.current = fp;
+              latestSceneRef.current = nextScene;
               scheduleCommit();
             }}
           />

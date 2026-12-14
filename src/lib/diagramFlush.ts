@@ -1,15 +1,29 @@
 // Keeps DiagramEditor flush callbacks decoupled so Excalidraw stays out of the main bundle.
 type FlushFn = () => Promise<void>;
+type DirtyFn = () => boolean;
 
-const flushers = new Set<FlushFn>();
+interface FlusherEntry {
+  flush: FlushFn;
+  isDirty?: DirtyFn;
+}
 
-export function registerDiagramFlusher(fn: FlushFn): () => void {
-  flushers.add(fn);
+const flushers = new Set<FlusherEntry>();
+
+export function registerDiagramFlusher(flush: FlushFn, isDirty?: DirtyFn): () => void {
+  const entry: FlusherEntry = { flush, isDirty };
+  flushers.add(entry);
   return () => {
-    flushers.delete(fn);
+    flushers.delete(entry);
   };
 }
 
+export function hasDirtyDiagrams(): boolean {
+  for (const entry of flushers) {
+    if (entry.isDirty?.()) return true;
+  }
+  return false;
+}
+
 export async function flushAllDiagrams(): Promise<void> {
-  await Promise.all([...flushers].map((fn) => fn().catch(() => undefined)));
+  await Promise.all([...flushers].map((entry) => entry.flush().catch(() => undefined)));
 }

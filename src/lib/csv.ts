@@ -1,5 +1,6 @@
 // Spreadsheet-safe CSV cells & UTF-8 BOM output.
-const FORMULA_PREFIX = /^[=+\-@\t\r]/;
+// Guards leading formula triggers even when preceded by spaces/newlines/control whitespace.
+const FORMULA_PREFIX = /^(?:[\s]*[=+\-@|]|[\t\r\n])/;
 
 export function csvCell(value: unknown): string {
   if (value === null || value === undefined) return '';

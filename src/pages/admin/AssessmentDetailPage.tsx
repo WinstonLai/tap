@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { DATA_BUCKET, errorMessage, supabase } from '../../lib/supabase';
 import type { AnswerKey, Assessment, GenerationLog, Question, RubricItem } from '../../lib/types';
@@ -6,7 +6,7 @@ import {
   HEALTHY365_MODULES,
   type GeneratedAssessmentPayload,
 } from '../../../supabase/functions/_shared/ai/healthy365Domain';
-import { validateGeneratedAssessment } from '../../../supabase/functions/_shared/ai/validator';
+import { checkRegexSafety, validateGeneratedAssessment } from '../../../supabase/functions/_shared/ai/validator';
 import AdminHeader from './AdminHeader';
 import { Alert, Badge, Button, Markdown, Spinner } from '../../components/ui';
 
@@ -30,8 +30,11 @@ export default function AssessmentDetailPage() {
   const [editCycle, setEditCycle] = useState('');
   const [editIntro, setEditIntro] = useState('');
 
+  const loadSeqRef = useRef(0);
+
   const loadAll = useCallback(async () => {
     if (!assessmentId) return;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -48,7 +51,11 @@ export default function AssessmentDetailPage() {
           .maybeSingle(),
         supabase.from('candidates').select('id', { count: 'exact', head: true }).eq('assessment_id', assessmentId),
       ]);
+      if (seq !== loadSeqRef.current) return;
       if (aRes.error || !aRes.data) throw aRes.error ?? new Error('Assessment variation not found');
+      if (qRes.error || kRes.error || logRes.error || cRes.error) {
+        throw qRes.error ?? kRes.error ?? logRes.error ?? cRes.error;
+      }
       const a = aRes.data as Assessment;
       setAssessment(a);
       setEditTitle(a.title);
@@ -59,9 +66,9 @@ export default function AssessmentDetailPage() {
       setGenLog((logRes.data as GenerationLog | null) ?? null);
       setCandidateCount(cRes.count ?? 0);
     } catch (e) {
-      setError(await errorMessage(e));
+      if (seq === loadSeqRef.current) setError(await errorMessage(e));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [assessmentId]);
 
@@ -69,12 +76,12 @@ export default function AssessmentDetailPage() {
     void loadAll();
   }, [loadAll]);
 
-  // Live client-side rubric & self-check validation
+  // Live client-side rubric & self-check validation (validates persisted DB fields for publish accuracy)
   const validation = useMemo(() => {
     if (!assessment) return null;
     const sections = Object.fromEntries(questions.map((q) => [q.section, q.section_title]));
     const payload: GeneratedAssessmentPayload = {
-      assessment_info: { title: editTitle || assessment.title, intro_md: editIntro || assessment.intro_md },
+      assessment_info: { title: assessment.title, intro_md: assessment.intro_md },
       sections,
       questions: questions.map((q) => ({
         id: q.id,
@@ -95,95 +102,149 @@ export default function AssessmentDetailPage() {
       },
     };
     return validateGeneratedAssessment(payload);
-  }, [assessment, questions, keys, editTitle, editIntro]);
+  }, [assessment, questions, keys]);
 
   const handleSaveOverview = async () => {
     if (!assessment) return;
     setBusyAction('save-overview');
     setError(null);
-    const { data, error: updErr } = await supabase
-      .from('assessments')
-      .update({
-        title: editTitle.trim(),
-        cycle_name: editCycle.trim(),
-        intro_md: editIntro,
-        total_marks: validation?.totalMarks ?? assessment.total_marks,
-      })
-      .eq('id', assessment.id)
-      .select()
-      .single();
-    setBusyAction(null);
-    if (updErr) {
-      setError(await errorMessage(updErr));
-      return;
+    try {
+      const { data, error: updErr } = await supabase
+        .from('assessments')
+        .update({
+          title: editTitle.trim(),
+          cycle_name: editCycle.trim(),
+          intro_md: editIntro,
+          total_marks: validation?.totalMarks ?? assessment.total_marks,
+        })
+        .eq('id', assessment.id)
+        .select()
+        .single();
+      if (updErr) {
+        setError(await errorMessage(updErr));
+        return;
+      }
+      setAssessment(data as Assessment);
+      setNotice('Overview saved.');
+    } catch (e) {
+      setError(await errorMessage(e));
+    } finally {
+      setBusyAction(null);
     }
-    setAssessment(data as Assessment);
-    setNotice('Overview saved.');
   };
 
   const handleStatusChange = async (nextStatus: Assessment['status']) => {
     if (!assessment) return;
-    if (nextStatus === 'published' && validation && !validation.valid) {
-      setError('Resolve all validation errors (marks=100, rubric sums, self-check >= 85%) before publishing.');
-      return;
+    if (nextStatus === 'published') {
+      const hasUnsavedOverview =
+        editTitle.trim() !== assessment.title ||
+        editCycle.trim() !== assessment.cycle_name ||
+        editIntro !== assessment.intro_md;
+      if (hasUnsavedOverview) {
+        setError('Please save your overview changes before publishing.');
+        return;
+      }
+      if (validation && !validation.valid) {
+        setError('Resolve all validation errors (marks=100, rubric sums, self-check >= 85%) before publishing.');
+        return;
+      }
     }
     setBusyAction(nextStatus);
     setError(null);
-    const { data, error: updErr } = await supabase
-      .from('assessments')
-      .update({ status: nextStatus })
-      .eq('id', assessment.id)
-      .select()
-      .single();
-    setBusyAction(null);
-    if (updErr) {
-      setError(await errorMessage(updErr));
-      return;
+    try {
+      const { data, error: updErr } = await supabase
+        .from('assessments')
+        .update({
+          status: nextStatus,
+          ...(validation ? { total_marks: validation.totalMarks } : {}),
+        })
+        .eq('id', assessment.id)
+        .select()
+        .single();
+      if (updErr) {
+        setError(await errorMessage(updErr));
+        return;
+      }
+      setAssessment(data as Assessment);
+      setNotice(`Assessment status updated to "${nextStatus}".`);
+    } catch (e) {
+      setError(await errorMessage(e));
+    } finally {
+      setBusyAction(null);
     }
-    setAssessment(data as Assessment);
-    setNotice(`Assessment status updated to "${nextStatus}".`);
   };
 
   const handleDelete = async () => {
     if (!assessment || candidateCount > 0) return;
     if (!window.confirm(`Delete "${assessment.title}" permanently?`)) return;
     setBusyAction('delete');
-    const { error: delErr } = await supabase.from('assessments').delete().eq('id', assessment.id);
-    setBusyAction(null);
-    if (delErr) {
-      setError(await errorMessage(delErr));
-      return;
+    setError(null);
+    try {
+      const pathToRemove = assessment.sample_data_path;
+      let sharedPath = false;
+      if (pathToRemove) {
+        const { data: others } = await supabase
+          .from('assessments')
+          .select('id')
+          .eq('sample_data_path', pathToRemove)
+          .neq('id', assessment.id)
+          .limit(1);
+        sharedPath = Boolean(others?.length);
+      }
+
+      const { error: delErr } = await supabase.from('assessments').delete().eq('id', assessment.id);
+      if (delErr) {
+        setError(await errorMessage(delErr));
+        return;
+      }
+      // Clean up unshared Storage ZIP to avoid orphaned free-tier storage objects
+      if (pathToRemove && !sharedPath) {
+        await supabase.storage.from(DATA_BUCKET).remove([pathToRemove]).catch(() => undefined);
+      }
+      navigate('/admin/assessments');
+    } catch (e) {
+      setError(await errorMessage(e));
+    } finally {
+      setBusyAction(null);
     }
-    navigate('/admin/assessments');
   };
 
   const handleDownloadZip = async () => {
     if (!assessment?.sample_data_path) return;
-    const { data, error: dlErr } = await supabase.storage
-      .from(DATA_BUCKET)
-      .createSignedUrl(assessment.sample_data_path, 600, { download: true });
-    if (dlErr || !data) {
-      setError(await errorMessage(dlErr));
-      return;
+    try {
+      const { data, error: dlErr } = await supabase.storage
+        .from(DATA_BUCKET)
+        .createSignedUrl(assessment.sample_data_path, 600, { download: true });
+      if (dlErr || !data) {
+        setError(await errorMessage(dlErr));
+        return;
+      }
+      window.location.assign(data.signedUrl);
+    } catch (e) {
+      setError(await errorMessage(e));
     }
-    window.location.assign(data.signedUrl);
   };
 
   const handleRegenerateData = async () => {
     if (!assessment) return;
     setBusyAction('regen-data');
     setError(null);
-    const newSeed = Math.floor(1000 + Math.random() * 8999);
-    const { error: fnErr } = await supabase.functions.invoke('ai-generate-assessment', {
-      body: { action: 'regenerate_data', assessmentId: assessment.id, seed: newSeed },
-    });
-    setBusyAction(null);
-    if (fnErr) {
-      setError(await errorMessage(fnErr));
-      return;
+    try {
+      const newSeed = Math.floor(1000 + Math.random() * 8999);
+      const { error: fnErr } = await supabase.functions.invoke('ai-generate-assessment', {
+        body: { action: 'regenerate_data', assessmentId: assessment.id, seed: newSeed },
+      });
+      if (fnErr) {
+        setError(await errorMessage(fnErr));
+        return;
+      }
+      setNotice(`Regenerated Healthy 365 sample CSVs & ZIP with seed #${newSeed}.`);
+      await loadAll();
+    } catch (e) {
+      setError(await errorMessage(e));
+    } finally {
+      setBusyAction(null);
     }
-    setNotice(`Regenerated Healthy 365 sample CSVs & ZIP with seed #${newSeed}.`);
-    await loadAll();
   };
 
   const handleSaveQuestion = async (
@@ -193,56 +254,88 @@ export default function AssessmentDetailPage() {
     if (!assessment) return;
     setBusyAction(`save-${q.id}`);
     setError(null);
-    const [qRes, kRes] = await Promise.all([
-      supabase
-        .from('questions')
-        .update({ title: patch.title, prompt_md: patch.prompt_md, max_score: patch.max_score })
-        .eq('assessment_id', assessment.id)
-        .eq('id', q.id)
-        .select()
-        .single(),
-      supabase
-        .from('answer_key')
-        .upsert({
-          assessment_id: assessment.id,
-          question_id: q.id,
-          model_answer_md: patch.model_answer_md,
-          rubric: patch.rubric,
-        })
-        .select()
-        .single(),
-    ]);
-    setBusyAction(null);
-    if (qRes.error || kRes.error) {
-      setError(await errorMessage(qRes.error ?? kRes.error));
-      return;
+    try {
+      const [qRes, kRes] = await Promise.all([
+        supabase
+          .from('questions')
+          .update({ title: patch.title, prompt_md: patch.prompt_md, max_score: patch.max_score })
+          .eq('assessment_id', assessment.id)
+          .eq('id', q.id)
+          .select()
+          .single(),
+        supabase
+          .from('answer_key')
+          .upsert({
+            assessment_id: assessment.id,
+            question_id: q.id,
+            model_answer_md: patch.model_answer_md,
+            rubric: patch.rubric,
+          })
+          .select()
+          .single(),
+      ]);
+      // Sync whichever side succeeded so UI matches DB even on partial failure
+      if (qRes.data) {
+        const updatedQ = qRes.data as Question;
+        setQuestions((prev) => prev.map((x) => (x.id === q.id ? updatedQ : x)));
+      }
+      if (kRes.data) {
+        setKeys((prev) => ({ ...prev, [q.id]: kRes.data as AnswerKey }));
+      }
+      if (qRes.error || kRes.error) {
+        setError(await errorMessage(qRes.error ?? kRes.error));
+        return;
+      }
+
+      // Keep assessments.total_marks in sync after editing question max_score
+      const nextTotal = Math.round(
+        questions.reduce((sum, item) => sum + (item.id === q.id ? Number(patch.max_score) : Number(item.max_score)), 0) * 100,
+      ) / 100;
+      if (nextTotal !== Number(assessment.total_marks)) {
+        const { data: aUpd } = await supabase
+          .from('assessments')
+          .update({ total_marks: nextTotal })
+          .eq('id', assessment.id)
+          .select()
+          .single();
+        if (aUpd) setAssessment(aUpd as Assessment);
+      }
+
+      setNotice(`Saved ${q.id}.`);
+    } catch (e) {
+      setError(await errorMessage(e));
+    } finally {
+      setBusyAction(null);
     }
-    setQuestions((prev) => prev.map((x) => (x.id === q.id ? (qRes.data as Question) : x)));
-    setKeys((prev) => ({ ...prev, [q.id]: kRes.data as AnswerKey }));
-    setNotice(`Saved ${q.id}.`);
   };
 
   const handleRegenerateQuestion = async (qId: string) => {
     if (!assessment) return;
-    const instructions = window.prompt(`Optional instructions for regenerating ${qId} (or leave blank):`) ?? '';
+    const rawInstructions = window.prompt(`Optional instructions for regenerating ${qId} (or leave blank):`);
+    if (rawInstructions === null) return;
     setBusyAction(`regen-${qId}`);
     setError(null);
-    const { data, error: fnErr } = await supabase.functions.invoke('ai-generate-assessment', {
-      body: {
-        action: 'regenerate_question',
-        assessmentId: assessment.id,
-        questionId: qId,
-        ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
-      },
-    });
-    setBusyAction(null);
-    if (fnErr || !data?.question) {
-      setError(await errorMessage(fnErr ?? data?.error));
-      return;
+    try {
+      const { data, error: fnErr } = await supabase.functions.invoke('ai-generate-assessment', {
+        body: {
+          action: 'regenerate_question',
+          assessmentId: assessment.id,
+          questionId: qId,
+          ...(rawInstructions.trim() ? { instructions: rawInstructions.trim() } : {}),
+        },
+      });
+      if (fnErr || !data?.question) {
+        setError(await errorMessage(fnErr ?? data?.error));
+        return;
+      }
+      setQuestions((prev) => prev.map((x) => (x.id === qId ? (data.question as Question) : x)));
+      setKeys((prev) => ({ ...prev, [qId]: data.answerKey as AnswerKey }));
+      setNotice(`AI regenerated ${qId}.`);
+    } catch (e) {
+      setError(await errorMessage(e));
+    } finally {
+      setBusyAction(null);
     }
-    setQuestions((prev) => prev.map((x) => (x.id === qId ? (data.question as Question) : x)));
-    setKeys((prev) => ({ ...prev, [qId]: data.answerKey as AnswerKey }));
-    setNotice(`AI regenerated ${qId}.`);
   };
 
   if (loading) {
@@ -597,10 +690,44 @@ function QuestionEditorCard({
 
   const submitSave = () => {
     try {
-      const parsed = JSON.parse(rubricText) as RubricItem[];
-      if (!Array.isArray(parsed)) throw new Error('Rubric must be a JSON array');
+      const parsed = JSON.parse(rubricText) as unknown;
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        throw new Error('Rubric must be a non-empty JSON array');
+      }
+      const normalized: RubricItem[] = parsed.map((raw, idx) => {
+        if (!raw || typeof raw !== 'object') throw new Error(`Rubric item #${idx + 1} must be an object`);
+        const r = raw as Record<string, unknown>;
+        const label = typeof r.label === 'string' ? r.label.trim() : '';
+        if (!label) throw new Error(`Rubric item #${idx + 1} is missing a label`);
+        const points = Number(r.points);
+        if (!Number.isFinite(points) || points <= 0) {
+          throw new Error(`Rubric item "${label}" must have positive numeric points`);
+        }
+        if (!Array.isArray(r.patterns) || r.patterns.length === 0) {
+          throw new Error(`Rubric item "${label}" must have at least one regex pattern`);
+        }
+        const patterns = r.patterns.map((p) => {
+          if (typeof p !== 'string') throw new Error(`Rubric item "${label}" contains a non-string pattern`);
+          const safeErr = checkRegexSafety(p);
+          if (safeErr) throw new Error(`Rubric item "${label}": unsafe regex "${p}" (${safeErr})`);
+          return p;
+        });
+        const match = r.match === 'all' ? 'all' : 'any';
+        const source =
+          r.source === 'text' || r.source === 'code' || r.source === 'diagram' || r.source === 'any'
+            ? r.source
+            : 'any';
+        return {
+          id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `${question.id}-${idx + 1}`,
+          label,
+          points,
+          patterns,
+          match,
+          source,
+        };
+      });
       setJsonErr(null);
-      onSave({ title, prompt_md: promptMd, max_score: maxScore, model_answer_md: modelMd, rubric: parsed });
+      onSave({ title, prompt_md: promptMd, max_score: maxScore, model_answer_md: modelMd, rubric: normalized });
     } catch (e) {
       setJsonErr(e instanceof Error ? e.message : 'Invalid JSON');
     }

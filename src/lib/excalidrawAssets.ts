@@ -6,7 +6,8 @@ declare global {
 }
 
 export function configureExcalidrawAssets(): void {
-  if (typeof window !== 'undefined' && !window.EXCALIDRAW_ASSET_PATH) {
+  // Only override in production builds where excalidrawFontsPlugin emits dist/excalidraw-assets/fonts/
+  if (import.meta.env.PROD && typeof window !== 'undefined' && !window.EXCALIDRAW_ASSET_PATH) {
     window.EXCALIDRAW_ASSET_PATH = `${import.meta.env.BASE_URL}excalidraw-assets/`;
   }
 }

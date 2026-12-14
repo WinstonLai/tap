@@ -1,3 +1,4 @@
+import { useCallback, useMemo, useRef } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import { sql } from '@codemirror/lang-sql';
 import { python } from '@codemirror/lang-python';
@@ -21,6 +22,16 @@ export default function CodeEditor({
   onLanguageChange,
 }: CodeEditorProps) {
   const theme = useTheme();
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  const extensions = useMemo(
+    () => [language === 'sql' ? sql() : python(), EditorView.lineWrapping],
+    [language],
+  );
+  const handleChange = useCallback((v: string) => {
+    onChangeRef.current(v);
+  }, []);
 
   return (
     <div className="overflow-hidden rounded-lg border border-slate-300 bg-surface">
@@ -49,8 +60,8 @@ export default function CodeEditor({
         height="320px"
         theme={theme === 'dark' ? 'dark' : 'light'}
         editable={!disabled}
-        extensions={[language === 'sql' ? sql() : python(), EditorView.lineWrapping]}
-        onChange={(v) => onChange(v)}
+        extensions={extensions}
+        onChange={handleChange}
       />
     </div>
   );

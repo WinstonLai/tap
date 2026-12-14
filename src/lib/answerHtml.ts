@@ -11,10 +11,17 @@ function esc(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function renderMarks(text: string, marks?: Array<{ type: string; attrs?: Record<string, unknown> }>): string {
+function renderMarks(text: string, marks?: unknown): string {
   let out = esc(text);
-  for (const m of marks ?? []) {
-    switch (m.type) {
+  if (!Array.isArray(marks)) return out;
+  // Deduplicate mark types per text node so malformed candidate JSON cannot nest thousands of tags
+  const seen = new Set<string>();
+  for (const m of marks) {
+    if (!m || typeof m !== 'object') continue;
+    const type = (m as { type?: unknown }).type;
+    if (typeof type !== 'string' || seen.has(type)) continue;
+    seen.add(type);
+    switch (type) {
       case 'bold': out = `<strong>${out}</strong>`; break;
       case 'italic': out = `<em>${out}</em>`; break;
       case 'code': out = `<code>${out}</code>`; break;
@@ -42,7 +49,7 @@ function renderNode(node: JSONContent | null | undefined, depth = 0): string {
     case 'doc': return children;
     case 'paragraph': return `<p>${children || '&nbsp;'}</p>`;
     case 'heading': {
-      const level = Math.min(4, Math.max(2, Number(node.attrs?.level) || 3));
+      const level = Math.min(4, Math.max(2, Math.trunc(Number(node.attrs?.level) || 3)));
       return `<h${level}>${children}</h${level}>`;
     }
     case 'bulletList': return `<ul>${children}</ul>`;
@@ -58,9 +65,15 @@ function renderNode(node: JSONContent | null | undefined, depth = 0): string {
   }
 }
 
+/** Pure escaped HTML serializer for Tiptap JSON (used before DOMPurify sanitization). */
+export function renderAnswerNodesHtml(doc: JSONContent | null | undefined): string {
+  if (!doc) return '';
+  return renderNode(doc);
+}
+
 export function renderAnswerHtml(doc: JSONContent | null | undefined): string {
   if (!doc) return '';
-  const raw = renderNode(doc);
+  const raw = renderAnswerNodesHtml(doc);
   return DOMPurify.sanitize(raw, {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'img'],

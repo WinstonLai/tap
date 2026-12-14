@@ -16,11 +16,14 @@ export function excalidrawFontsPlugin(): Plugin {
     },
     generateBundle() {
       const fonts = join(root, 'node_modules/@excalidraw/excalidraw/dist/prod/fonts');
-      if (!existsSync(fonts)) return;
+      if (!existsSync(fonts)) {
+        throw new Error(`Excalidraw fonts directory not found at ${fonts}. Check @excalidraw/excalidraw installation.`);
+      }
       const walk = (dir: string): string[] =>
         readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
           e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)],
         );
+      let emitted = 0;
       for (const file of walk(fonts)) {
         if (!file.endsWith('.woff2')) continue;
         this.emitFile({
@@ -28,6 +31,10 @@ export function excalidrawFontsPlugin(): Plugin {
           fileName: `excalidraw-assets/fonts/${relative(fonts, file).split(sep).join('/')}`,
           source: readFileSync(file),
         });
+        emitted += 1;
+      }
+      if (emitted === 0) {
+        throw new Error(`No .woff2 font files found in ${fonts}.`);
       }
     },
   };

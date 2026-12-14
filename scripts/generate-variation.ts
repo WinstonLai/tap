@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import {
   HEALTHY365_MODULES,
+  isHealthy365ModuleId,
   slugify,
   VARIATION_PRESETS,
   type AiProviderName,
@@ -33,13 +34,20 @@ function loadEnvCli() {
   const envPath = resolve('.env.cli');
   if (!existsSync(envPath)) return;
   for (const line of readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-    const trimmed = line.trim();
+    let trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
+    if (trimmed.startsWith('export ')) trimmed = trimmed.slice(7).trim();
     const eq = trimmed.indexOf('=');
     if (eq <= 0) continue;
     const key = trimmed.slice(0, eq).trim();
-    const val = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
-    if (!process.env[key]) process.env[key] = val;
+    let rawVal = trimmed.slice(eq + 1).trim();
+    if ((rawVal.startsWith('"') && rawVal.endsWith('"')) || (rawVal.startsWith("'") && rawVal.endsWith("'"))) {
+      rawVal = rawVal.slice(1, -1);
+    } else {
+      const commentIdx = rawVal.indexOf(' #');
+      if (commentIdx >= 0) rawVal = rawVal.slice(0, commentIdx).trim();
+    }
+    if (!process.env[key]) process.env[key] = rawVal;
   }
 }
 
@@ -48,6 +56,11 @@ function parseArgs(argv: string[]) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (!arg.startsWith('--')) continue;
+    const eqIdx = arg.indexOf('=');
+    if (eqIdx > 2) {
+      map[arg.slice(2, eqIdx)] = arg.slice(eqIdx + 1);
+      continue;
+    }
     const key = arg.slice(2);
     const next = argv[i + 1];
     if (!next || next.startsWith('--')) {
@@ -78,25 +91,54 @@ Options:
   --provider <name>      gemini | openai | anthropic (default: env AI_PROVIDER or gemini)
   --model <name>         Optional model override
   --dry-run-mock         Offline smoke-test using synthetic Healthy 365 fixture (no LLM API call)
+  --allow-invalid        Still write files even if validation reports errors
 `);
     process.exit(0);
   }
 
   const cycleName = String(args.cycle || '2026-Q3');
-  const preset = VARIATION_PRESETS.find((p) => p.id === args.preset) ?? VARIATION_PRESETS[0];
-  const modules: Healthy365ModuleId[] = args.modules
-    ? String(args.modules)
-        .split(',')
-        .map((s) => s.trim())
-        .filter((m): m is Healthy365ModuleId => m in HEALTHY365_MODULES)
-    : preset.modules;
+  let preset = VARIATION_PRESETS[0];
+  if (args.preset !== undefined) {
+    const found = VARIATION_PRESETS.find((p) => p.id === String(args.preset));
+    if (!found) {
+      console.error(`Error: Unknown --preset "${String(args.preset)}". Valid: ${VARIATION_PRESETS.map((p) => p.id).join(', ')}`);
+      process.exit(1);
+    }
+    preset = found;
+  }
+
+  let modules: Healthy365ModuleId[];
+  if (args.modules !== undefined) {
+    const requested = String(args.modules).split(',').map((s) => s.trim()).filter(Boolean);
+    const invalid = requested.filter((m) => !isHealthy365ModuleId(m));
+    if (invalid.length || requested.length === 0) {
+      console.error(`Error: Invalid --modules "${String(args.modules)}". Valid: ${Object.keys(HEALTHY365_MODULES).join(', ')}`);
+      process.exit(1);
+    }
+    modules = [...new Set(requested.filter(isHealthy365ModuleId))];
+  } else {
+    modules = preset.modules;
+  }
+
   const variationTheme = String(args.theme || preset.defaultTheme);
   const difficulty = (['intern', 'junior', 'mid'].includes(String(args.difficulty))
     ? String(args.difficulty)
     : 'intern') as DifficultyLevel;
-  const questionCount = Number(args.questions) || 13;
-  const seed = Number(args.seed) || Math.floor(1000 + Math.random() * 8999);
+  const questionCount = Math.min(20, Math.max(5, Number(args.questions) || 13));
+
+  let seed: number;
+  if (args.seed !== undefined && args.seed !== true) {
+    const parsedSeed = Number(args.seed);
+    if (!Number.isInteger(parsedSeed) || parsedSeed < 0 || parsedSeed > 2_147_483_647) {
+      console.error(`Error: --seed must be an integer between 0 and 2147483647 (got "${String(args.seed)}").`);
+      process.exit(1);
+    }
+    seed = parsedSeed;
+  } else {
+    seed = Math.floor(1000 + Math.random() * 8999);
+  }
   const dryRunMock = Boolean(args['dry-run-mock']);
+  const allowInvalid = Boolean(args['allow-invalid']);
 
   let payload: GeneratedAssessmentPayload;
   let providerUsed = 'mock';
@@ -106,14 +148,19 @@ Options:
     console.log(`[CLI] Running offline --dry-run-mock for "${cycleName}" (${variationTheme}), seed=${seed}...`);
     payload = buildMockVariationPayload({ cycleName, variationTheme, modules, difficulty, seed });
   } else {
-    const provider = String(args.provider || process.env.AI_PROVIDER || 'gemini').toLowerCase() as AiProviderName;
+    const providerRaw = String(args.provider || process.env.AI_PROVIDER || 'gemini').toLowerCase();
+    if (!(['gemini', 'openai', 'anthropic'] as const).includes(providerRaw as AiProviderName)) {
+      console.error(`Error: Unknown --provider "${providerRaw}". Choose gemini, openai, or anthropic.`);
+      process.exit(1);
+    }
+    const provider = providerRaw as AiProviderName;
     const keyMap: Record<AiProviderName, string | undefined> = {
       gemini: process.env.GEMINI_API_KEY,
       openai: process.env.OPENAI_API_KEY,
       anthropic: process.env.ANTHROPIC_API_KEY,
     };
     const apiKey = keyMap[provider] ?? '';
-    const model = String(args.model || process.env.AI_MODEL || DEFAULT_MODELS[provider]);
+    const model = String(args.model || process.env[`${provider.toUpperCase()}_MODEL`] || process.env.AI_MODEL || DEFAULT_MODELS[provider]);
     if (!apiKey) {
       console.error(`Error: ${provider.toUpperCase()}_API_KEY is not set in environment or .env.cli.`);
       console.error('Tip: Pass --dry-run-mock to test the full validation, CSV/ZIP synthesis, and seed pipeline offline.');
@@ -128,19 +175,20 @@ Options:
       prompt,
     );
     payload = normalizeGeneratedPayload(extractJsonObject<GeneratedAssessmentPayload>(llmRes.rawText), modules);
+    providerUsed = llmRes.provider;
+    modelUsed = llmRes.model;
 
     const check1 = validateGeneratedAssessment(payload);
     if (!check1.valid) {
       console.log(`[CLI] Running 1-shot AI repair pass for ${check1.errors.length} validation issue(s)...`);
       const repaired = await callLlmJson(
-        { provider, apiKey, model, temperature: 0.2, jsonSchema: ASSESSMENT_JSON_SCHEMA },
+        { provider, apiKey, model: llmRes.model, temperature: 0.2, jsonSchema: ASSESSMENT_JSON_SCHEMA },
         SYSTEM_PROMPT,
         buildRepairPrompt(payload, check1.errors),
       );
       payload = normalizeGeneratedPayload(extractJsonObject<GeneratedAssessmentPayload>(repaired.rawText), modules);
+      modelUsed = repaired.model;
     }
-    providerUsed = llmRes.provider;
-    modelUsed = llmRes.model;
   }
 
   const validation = validateGeneratedAssessment(payload);
@@ -152,6 +200,10 @@ Options:
   }
   if (validation.warnings.length) {
     console.warn('Warnings:\n- ' + validation.warnings.join('\n- '));
+  }
+  if (!validation.valid && !allowInvalid) {
+    console.error('Aborting seed/file write due to validation errors. Pass --allow-invalid to write anyway.');
+    process.exit(1);
   }
 
   // Stage 2: Deterministic Healthy 365 synthetic CSVs & ZIP

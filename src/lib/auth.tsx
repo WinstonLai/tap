@@ -28,7 +28,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // events from Supabase do not flip role back to 'loading' and unmount active pages/modals.
   const roleRef = useRef<Role>('loading');
   const resolvedUserIdRef = useRef<string | null>(null);
+  const candidateRef = useRef<Candidate | null>(null);
   const resolveSeqRef = useRef(0);
+
+  const setCandidateState = useCallback((next: Candidate | null) => {
+    candidateRef.current = next;
+    setCandidate(next);
+  }, []);
 
   const updateRole = useCallback((nextRole: Role, uid: string | null) => {
     roleRef.current = nextRole;
@@ -70,31 +76,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         if (adminRow) {
           updateRole('admin', uid);
-          setCandidate(null);
+          setCandidateState(null);
         } else if (candRow) {
           updateRole('candidate', uid);
-          setCandidate(candRow as Candidate);
+          setCandidateState(candRow as Candidate);
         } else {
           updateRole('none', null);
-          setCandidate(null);
+          setCandidateState(null);
         }
       } catch (e) {
         if (seq !== resolveSeqRef.current) return;
         setError(await errorMessage(e));
         updateRole('error', null);
-        setCandidate(null);
+        setCandidateState(null);
       }
     },
-    [updateRole],
+    [setCandidateState, updateRole],
   );
 
   useEffect(() => {
     let active = true;
-    supabase.auth.getSession().then(({ data }) => {
-      if (!active) return;
-      setSession(data.session);
-      void resolveRole(data.session);
-    });
+    supabase.auth
+      .getSession()
+      .then(async ({ data, error: sessErr }) => {
+        if (!active) return;
+        if (sessErr) {
+          setError(await errorMessage(sessErr));
+          updateRole('error', null);
+          setCandidateState(null);
+          return;
+        }
+        setSession(data.session);
+        void resolveRole(data.session);
+      })
+      .catch(async (e) => {
+        if (!active) return;
+        setError(await errorMessage(e));
+        updateRole('error', null);
+        setCandidateState(null);
+      });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       setSession(nextSession);
       void resolveRole(nextSession);
@@ -103,7 +123,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       active = false;
       sub.subscription.unsubscribe();
     };
-  }, [resolveRole]);
+  }, [resolveRole, setCandidateState, updateRole]);
 
   const refreshRole = useCallback(async () => {
     const { data } = await supabase.auth.getSession();
@@ -113,18 +133,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshCandidate = useCallback(async (): Promise<Candidate | null> => {
     if (!session?.user) return null;
-    const { data } = await supabase.from('candidates').select('*').eq('id', session.user.id).maybeSingle();
-    const next = (data as Candidate | null) ?? null;
-    setCandidate(next);
-    return next;
-  }, [session?.user]);
+    try {
+      const { data, error: fetchErr } = await supabase
+        .from('candidates')
+        .select('*')
+        .eq('id', session.user.id)
+        .maybeSingle();
+      if (fetchErr) {
+        // Keep existing candidate state on transient network failure to avoid / <-> /login redirect loops
+        return candidateRef.current;
+      }
+      const next = (data as Candidate | null) ?? null;
+      setCandidateState(next);
+      if (!next && roleRef.current === 'candidate') {
+        updateRole('none', null);
+      }
+      return next;
+    } catch {
+      return candidateRef.current;
+    }
+  }, [session?.user, setCandidateState, updateRole]);
 
   const signOut = useCallback(async () => {
     await supabase.auth.signOut();
     setSession(null);
     updateRole('none', null);
-    setCandidate(null);
-  }, [updateRole]);
+    setCandidateState(null);
+  }, [setCandidateState, updateRole]);
 
   return (
     <AuthContext.Provider

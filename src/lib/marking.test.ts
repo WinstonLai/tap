@@ -25,17 +25,49 @@ describe('marking', () => {
     expect(plain.length).toBeLessThanOrEqual(MAX_SCAN_CHARS);
   });
 
-  it('ignores deleted and opacity-0 diagram labels', () => {
+  it('ignores deleted, invisible, spoofed originalText, and cross-source diagram labels and skips ReDoS regexes', () => {
     const text = extractDiagramText({
       elements: [
-        { type: 'text', text: 'dim_user', opacity: 100 },
-        { type: 'text', text: 'hidden_keyword', opacity: 0 },
+        { type: 'text', text: 'dim_user', originalText: 'spoofed_secret_keyword', opacity: 100, fontSize: 16, width: 80, height: 20 },
+        { type: 'text', text: 'hidden_zero', opacity: 0 },
+        { type: 'text', text: 'hidden_tiny_opacity', opacity: 1 },
+        { type: 'text', text: 'hidden_micro_font', opacity: 100, fontSize: 0.5 },
+        { type: 'text', text: 'hidden_transparent', opacity: 100, strokeColor: 'transparent' },
+        { type: 'text', text: 'hidden_zero_width', opacity: 100, width: 0, height: 20 },
         { type: 'text', text: 'deleted_label', isDeleted: true, opacity: 100 },
       ],
     });
     expect(text).toContain('dim_user');
-    expect(text).not.toContain('hidden_keyword');
+    expect(text).not.toContain('spoofed_secret_keyword');
+    expect(text).not.toContain('hidden_zero');
+    expect(text).not.toContain('hidden_tiny_opacity');
+    expect(text).not.toContain('hidden_micro_font');
+    expect(text).not.toContain('hidden_transparent');
+    expect(text).not.toContain('hidden_zero_width');
     expect(text).not.toContain('deleted_label');
+
+    // Diagram text must NOT score on a pure rich_text question
+    const richTextRubric: RubricItem[] = [
+      { id: '1', label: 'Mentions PDPA', points: 10, patterns: ['pdpa'], match: 'any', source: 'text' },
+    ];
+    const hiddenDiagramAns = {
+      rich_text_json: null,
+      code: null,
+      diagram_scene: { elements: [{ type: 'text', text: 'pdpa', opacity: 100 }] },
+    };
+    expect(scoreAnswer(hiddenDiagramAns, richTextRubric, 10, 'rich_text').score).toBe(0);
+    expect(scoreAnswer(hiddenDiagramAns, richTextRubric, 10, 'diagram_plus_text').score).toBe(10);
+
+    // Unsafe ReDoS pattern is skipped without hanging
+    const redosRubric: RubricItem[] = [
+      { id: '1', label: 'Bad', points: 10, patterns: ['(a+)+$'], match: 'any', source: 'text' },
+    ];
+    const evilAns = {
+      rich_text_json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `${'a'.repeat(40)}!` }] }] },
+      code: null,
+      diagram_scene: null,
+    };
+    expect(scoreAnswer(evilAns, redosRubric, 10, 'rich_text').score).toBe(0);
   });
 
   it('scores answers with code fallback to text and caps at max_score', () => {

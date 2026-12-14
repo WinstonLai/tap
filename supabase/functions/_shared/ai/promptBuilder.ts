@@ -26,8 +26,7 @@ function formatSchemaContext(modules: Healthy365ModuleId[]): string {
   const anomalies = modules.flatMap((m) => {
     const def = HEALTHY365_MODULES[m];
     if (!def) return [];
-    const primaryTable = def.tables[0]?.tableName ?? 'users';
-    return def.anomalyTypes.map((a) => `- table "${primaryTable}", code "${a.code}": ${a.description}`);
+    return def.anomalyTypes.map((a) => `- table "${a.table}", code "${a.code}": ${a.description}`);
   });
 
   const tableLines = tables.map((t) => {

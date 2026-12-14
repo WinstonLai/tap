@@ -118,4 +118,94 @@ describe('exportDocx', () => {
     expect(xml).toContain('Alex Tan');
     expect(xml).toContain('92/100');
   });
+
+  it('ignores untrusted candidate diagram_png and survives deeply nested or malformed Tiptap JSON', async () => {
+    // Build 500-level nested blockquote JSON (would stack-overflow without depth limit)
+    let nested: Record<string, unknown> = {
+      type: 'paragraph',
+      content: [{ type: 'text', text: 'deep text', marks: {} }],
+    };
+    for (let i = 0; i < 500; i++) {
+      nested = { type: 'blockquote', content: [nested] };
+    }
+    const craftedAnswers: Record<string, Answer> = {
+      C1: {
+        ...answers.C1,
+        rich_text_json: { type: 'doc', content: [nested, null as never] },
+        // Malformed candidate diagram_png must NOT be embedded or throw
+        diagram_png: 'data:image/png;base64,!!!invalid-base64!!!',
+      },
+    };
+    const blob = await buildCandidateReportBlob(assessment, candidate, questions, craftedAnswers, marks, keys, {
+      includeRubric: false,
+      includeModelAnswers: false,
+      renderedDiagrams: { C1: 'data:image/png;base64,bm90LWEtcG5n' }, // non-PNG bytes ignored safely
+    });
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    const mediaFiles = Object.keys(zip.files).filter((k) => k.startsWith('word/media/'));
+    expect(mediaFiles).toEqual([]);
+  });
+
+  it('renders Markdown tables, Tiptap tables, nested lists, and caps oversized newline-stuffed code', async () => {
+    const richQuestions: Question[] = [
+      {
+        ...questions[0],
+        prompt_md: '| Column | Type |\n| :--- | :--- |\n| user_id | string |\n',
+      },
+    ];
+    const richAnswers: Record<string, Answer> = {
+      C1: {
+        ...answers.C1,
+        code: `${'SELECT 1;\n'.repeat(1600)}`,
+        rich_text_json: {
+          type: 'doc',
+          content: [
+            {
+              type: 'bulletList',
+              content: [
+                {
+                  type: 'listItem',
+                  content: [
+                    { type: 'paragraph', content: [{ type: 'text', text: 'Outer item' }] },
+                    {
+                      type: 'bulletList',
+                      content: [
+                        {
+                          type: 'listItem',
+                          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Nested sub-item' }] }],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              type: 'table',
+              content: [
+                {
+                  type: 'tableRow',
+                  content: [
+                    { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Metric' }] }] },
+                    { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'MVPA150' }] }] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const blob = await buildCandidateReportBlob(assessment, candidate, richQuestions, richAnswers, marks, keys, {
+      includeRubric: false,
+      includeModelAnswers: false,
+    });
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml).toContain('user_id');
+    expect(xml).toContain('Outer item');
+    expect(xml).toContain('Nested sub-item');
+    expect(xml).toContain('MVPA150');
+    expect(xml).toContain('truncated in Word export');
+  });
 });

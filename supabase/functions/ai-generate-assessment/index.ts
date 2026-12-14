@@ -8,9 +8,10 @@
 // Deploy: supabase functions deploy ai-generate-assessment
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import {
-  HEALTHY365_MODULES,
+  isHealthy365ModuleId,
   slugify,
   type AiProviderName,
+  type DatasetSpec,
   type DifficultyLevel,
   type GeneratedAssessmentPayload,
   type GeneratedQuestion,
@@ -30,7 +31,7 @@ import { synthesizeHealthy365Dataset } from '../_shared/ai/healthy365DataGen.ts'
 import { buildZip } from '../_shared/ai/zipBuilder.ts';
 
 const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Origin': Deno.env.get('ALLOWED_ORIGIN') ?? '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Max-Age': '7200',
@@ -45,11 +46,52 @@ const json = (body: unknown, status = 200) =>
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATA_BUCKET = 'assessment-data';
 
+function sanitizeErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  let out = raw.replace(/([?&]key=)[^&\s)]+/gi, '$1[REDACTED]');
+  for (const secret of Object.values(getProviderKeys())) {
+    if (secret && secret.length >= 6) {
+      out = out.split(secret).join('[REDACTED]');
+    }
+  }
+  return out;
+}
+
 function getProviderKeys(): Record<AiProviderName, string> {
   return {
     gemini: Deno.env.get('GEMINI_API_KEY') ?? '',
     openai: Deno.env.get('OPENAI_API_KEY') ?? '',
     anthropic: Deno.env.get('ANTHROPIC_API_KEY') ?? '',
+  };
+}
+
+function parseInt4Seed(raw: unknown): number {
+  if (raw !== undefined && raw !== null && raw !== '') {
+    const n = Number(raw);
+    if (Number.isFinite(n)) {
+      const t = Math.trunc(Math.abs(n));
+      return t <= 2_147_483_647 ? t : t % 2_147_483_647;
+    }
+  }
+  return Math.floor(1000 + Math.random() * 8999);
+}
+
+function resolveDatasetSpec(rawSpec: unknown, fallbackModules: Healthy365ModuleId[]): DatasetSpec {
+  const rec = rawSpec && typeof rawSpec === 'object' ? (rawSpec as Record<string, unknown>) : {};
+  const rawMods = Array.isArray(rec.modules)
+    ? [...new Set(rec.modules.map(String).filter(isHealthy365ModuleId))]
+    : [];
+  const modules = rawMods.length
+    ? rawMods
+    : fallbackModules.length
+      ? fallbackModules
+      : (['heart_rate_mvpa', 'steps_nsc'] as Healthy365ModuleId[]);
+  return {
+    user_count: Number.isFinite(Number(rec.user_count)) ? Number(rec.user_count) : 250,
+    days: Number.isFinite(Number(rec.days)) ? Number(rec.days) : 28,
+    start_date: typeof rec.start_date === 'string' && rec.start_date ? rec.start_date : '2026-10-01',
+    modules,
+    anomalies: Array.isArray(rec.anomalies) ? (rec.anomalies as DatasetSpec['anomalies']) : [],
   };
 }
 
@@ -66,7 +108,10 @@ function resolveProvider(requested?: string): { provider: AiProviderName; apiKey
       `API key for "${candidate}" is not configured in Supabase Edge Function secrets. Set ${candidate.toUpperCase()}_API_KEY.`,
     );
   }
-  const model = Deno.env.get('AI_MODEL') || DEFAULT_MODELS[candidate];
+  // Only apply generic AI_MODEL to the default provider so switching providers never sends e.g. a Gemini model to OpenAI
+  const providerModelEnv = Deno.env.get(`${candidate.toUpperCase()}_MODEL`);
+  const genericModelEnv = candidate === envDefault ? Deno.env.get('AI_MODEL') : undefined;
+  const model = providerModelEnv || genericModelEnv || DEFAULT_MODELS[candidate];
   return { provider: candidate, apiKey, model };
 }
 
@@ -92,7 +137,11 @@ Deno.serve(async (req) => {
 
   let body: Record<string, unknown>;
   try {
-    body = await req.json();
+    const parsed = await req.json();
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return json({ error: 'JSON body must be an object' }, 400);
+    }
+    body = parsed as Record<string, unknown>;
   } catch {
     return json({ error: 'Invalid JSON body' }, 400);
   }
@@ -116,9 +165,9 @@ Deno.serve(async (req) => {
           ? String(body.difficulty)
           : 'intern') as DifficultyLevel;
         const rawModules = Array.isArray(body.modules) ? body.modules.map(String) : [];
-        const modules = rawModules.filter((m): m is Healthy365ModuleId => m in HEALTHY365_MODULES);
+        const modules = [...new Set(rawModules.filter(isHealthy365ModuleId))];
         const questionCount = Math.min(20, Math.max(5, Number(body.questionCount) || 13));
-        const seed = Number(body.seed) || Math.floor(1000 + Math.random() * 8999);
+        const seed = parseInt4Seed(body.seed);
         const customInstructions = String(body.customInstructions ?? '').trim() || undefined;
 
         if (!cycleName) return json({ error: 'Cycle name is required' }, 400);
@@ -172,8 +221,12 @@ Deno.serve(async (req) => {
             validation = validateGeneratedAssessment(payload);
             console.log(`[ai-generate] stage2 repaired valid=${validation.valid} ms=${Date.now() - startedAt}`);
           } catch (repairErr) {
-            console.warn(`[ai-generate] stage2 repair skipped after error: ${repairErr instanceof Error ? repairErr.message : String(repairErr)}`);
+            console.warn(`[ai-generate] stage2 repair skipped after error: ${sanitizeErrorMessage(repairErr)}`);
           }
+        }
+
+        if (!payload.questions.length) {
+          return json({ error: 'AI generation returned zero questions. Please retry.' }, 502);
         }
 
         // Stage 3: Deterministic Healthy 365 Synthetic CSV & ZIP Generation
@@ -183,14 +236,19 @@ Deno.serve(async (req) => {
         );
         console.log(`[ai-generate] stage3 zipBytes=${zipBytes.length} ms=${Date.now() - startedAt}`);
 
-        const uniqueSuffix = `${seed}-${Date.now().toString(36).slice(-4)}`;
-        const slug = `${slugify(`${cycleName}-${variationTheme}`).slice(0, 46)}-${uniqueSuffix}`;
+        const uniqueSuffix = `${seed}-${crypto.randomUUID().slice(0, 8)}`;
+        const slug = `${slugify(`${cycleName}-${variationTheme}`).slice(0, 42)}-${uniqueSuffix}`;
         const sampleDataPath = `variations/${slug}/sample_data.zip`;
 
         const { error: uploadErr } = await admin.storage
           .from(DATA_BUCKET)
           .upload(sampleDataPath, zipBytes, { contentType: 'application/zip', upsert: true });
         if (uploadErr) return json({ error: `Failed to upload sample data ZIP: ${uploadErr.message}` }, 500);
+
+        const cleanupUpload = async () => {
+          const { error: rmErr } = await admin.storage.from(DATA_BUCKET).remove([sampleDataPath]);
+          if (rmErr) console.warn(`[ai-generate] failed to clean up uploaded ZIP ${sampleDataPath}: ${rmErr.message}`);
+        };
 
         // Persist draft assessment, questions, answer_key, and admin-only generation log
         const { data: assessment, error: aErr } = await admin
@@ -210,8 +268,15 @@ Deno.serve(async (req) => {
           .select()
           .single();
         if (aErr || !assessment) {
+          await cleanupUpload();
           return json({ error: `Failed to save assessment: ${aErr?.message ?? 'unknown error'}` }, 500);
         }
+
+        const rollbackAssessment = async () => {
+          const { error: delErr } = await admin.from('assessments').delete().eq('id', assessment.id);
+          if (delErr) console.warn(`[ai-generate] failed to roll back assessment ${assessment.id}: ${delErr.message}`);
+          await cleanupUpload();
+        };
 
         const qRows = payload.questions.map((q, i) => ({
           assessment_id: assessment.id,
@@ -226,7 +291,7 @@ Deno.serve(async (req) => {
         }));
         const { error: qErr } = await admin.from('questions').insert(qRows);
         if (qErr) {
-          await admin.from('assessments').delete().eq('id', assessment.id);
+          await rollbackAssessment();
           return json({ error: `Failed to save questions: ${qErr.message}` }, 500);
         }
 
@@ -238,11 +303,11 @@ Deno.serve(async (req) => {
         }));
         const { error: kErr } = await admin.from('answer_key').insert(kRows);
         if (kErr) {
-          await admin.from('assessments').delete().eq('id', assessment.id);
+          await rollbackAssessment();
           return json({ error: `Failed to save answer key: ${kErr.message}` }, 500);
         }
 
-        await admin.from('assessment_generation_logs').insert({
+        const { error: logErr } = await admin.from('assessment_generation_logs').insert({
           assessment_id: assessment.id,
           provider: llmRes.provider,
           model: llmRes.model,
@@ -254,6 +319,10 @@ Deno.serve(async (req) => {
           validation_report: validation,
           created_by: userData.user.id,
         });
+        if (logErr) {
+          await rollbackAssessment();
+          return json({ error: `Failed to save generation log: ${logErr.message}` }, 500);
+        }
 
         return json({ assessment, validation, anomalies: synthesized.anomalyManifest });
       }
@@ -264,7 +333,7 @@ Deno.serve(async (req) => {
         const instructions = String(body.instructions ?? '').trim() || undefined;
         if (!UUID.test(assessmentId) || !questionId) return json({ error: 'Invalid assessmentId or questionId' }, 400);
 
-        const [{ data: assessment }, { data: qRow }, { data: kRow }, { data: logRow }] = await Promise.all([
+        const [aRes, qRes, kRes, logRes] = await Promise.all([
           admin.from('assessments').select('*').eq('id', assessmentId).maybeSingle(),
           admin.from('questions').select('*').eq('assessment_id', assessmentId).eq('id', questionId).maybeSingle(),
           admin.from('answer_key').select('*').eq('assessment_id', assessmentId).eq('question_id', questionId).maybeSingle(),
@@ -276,6 +345,13 @@ Deno.serve(async (req) => {
             .limit(1)
             .maybeSingle(),
         ]);
+        if (aRes.error || qRes.error || kRes.error || logRes.error) {
+          return json({ error: (aRes.error ?? qRes.error ?? kRes.error ?? logRes.error)!.message }, 500);
+        }
+        const assessment = aRes.data;
+        const qRow = qRes.data;
+        const kRow = kRes.data;
+        const logRow = logRes.data;
         if (!assessment || !qRow) return json({ error: 'Assessment or question not found' }, 404);
         if (assessment.status !== 'draft') {
           return json({ error: 'Only draft assessments can be regenerated. Clone this variation first.' }, 400);
@@ -284,9 +360,7 @@ Deno.serve(async (req) => {
         const resolved = resolveProvider(body.provider ? String(body.provider) : undefined);
         const model = body.model ? String(body.model).trim() : resolved.model;
 
-        const modules = (assessment.domain_modules ?? []).filter(
-          (m: string): m is Healthy365ModuleId => m in HEALTHY365_MODULES,
-        );
+        const modules = [...new Set((assessment.domain_modules ?? []).map(String).filter(isHealthy365ModuleId))];
         const existingQuestion: GeneratedQuestion = {
           id: qRow.id,
           section: qRow.section,
@@ -302,13 +376,7 @@ Deno.serve(async (req) => {
           {
             assessment_info: { title: assessment.title, intro_md: assessment.intro_md },
             sections: { [qRow.section]: qRow.section_title },
-            dataset_spec: logRow?.dataset_spec ?? {
-              user_count: 250,
-              days: 28,
-              start_date: '2026-10-01',
-              modules: modules.length ? modules : ['heart_rate_mvpa', 'steps_nsc'],
-              anomalies: [],
-            },
+            dataset_spec: resolveDatasetSpec(logRow?.dataset_spec, modules),
           },
           existingQuestion,
           instructions,
@@ -328,7 +396,7 @@ Deno.serve(async (req) => {
           max_score: Number(qRow.max_score),
           prompt_md: String(rawQ.prompt_md ?? '').trim(),
           model_answer_md: String(rawQ.model_answer_md ?? '').trim(),
-          rubric: (rawQ.rubric ?? []).map((r, idx) => ({
+          rubric: (Array.isArray(rawQ.rubric) ? rawQ.rubric : []).map((r, idx) => ({
             id: `${qRow.id}-${idx + 1}`,
             label: String(r.label ?? '').trim(),
             points: Number(r.points) || 0,
@@ -339,27 +407,59 @@ Deno.serve(async (req) => {
         };
 
         const qCheck = validateQuestion(nextQ, { [qRow.section]: qRow.section_title });
+        const blockingErrors = qCheck.errors.filter(
+          (e) =>
+            e.includes('missing prompt_md') ||
+            e.includes('missing model_answer_md') ||
+            e.includes('missing title') ||
+            e.includes('must have at least one') ||
+            e.includes('bad regex') ||
+            e.includes('rubric points') ||
+            e.includes('positive number'),
+        );
+        if (blockingErrors.length) {
+          return json({ error: `Regenerated question failed validation: ${blockingErrors.join('; ')}` }, 422);
+        }
 
-        const [{ data: updatedQ, error: uqErr }, { data: updatedK, error: ukErr }] = await Promise.all([
-          admin
+        // Re-check draft status right before writing (prevents TOCTOU overwrite if published during LLM call)
+        const { data: freshAssessment, error: freshErr } = await admin
+          .from('assessments')
+          .select('status')
+          .eq('id', assessmentId)
+          .maybeSingle();
+        if (freshErr) return json({ error: freshErr.message }, 500);
+        if (!freshAssessment || freshAssessment.status !== 'draft') {
+          return json({ error: 'Assessment is no longer in draft status; regeneration aborted.' }, 409);
+        }
+
+        const { data: updatedQ, error: uqErr } = await admin
+          .from('questions')
+          .update({ title: nextQ.title, prompt_md: nextQ.prompt_md })
+          .eq('assessment_id', assessmentId)
+          .eq('id', questionId)
+          .select()
+          .single();
+        if (uqErr) return json({ error: uqErr.message }, 500);
+
+        const { data: updatedK, error: ukErr } = await admin
+          .from('answer_key')
+          .upsert({
+            assessment_id: assessmentId,
+            question_id: questionId,
+            model_answer_md: nextQ.model_answer_md,
+            rubric: nextQ.rubric,
+          })
+          .select()
+          .single();
+        if (ukErr) {
+          // Restore previous question text to avoid mismatched question / answer key
+          await admin
             .from('questions')
-            .update({ title: nextQ.title, prompt_md: nextQ.prompt_md })
+            .update({ title: qRow.title, prompt_md: qRow.prompt_md })
             .eq('assessment_id', assessmentId)
-            .eq('id', questionId)
-            .select()
-            .single(),
-          admin
-            .from('answer_key')
-            .upsert({
-              assessment_id: assessmentId,
-              question_id: questionId,
-              model_answer_md: nextQ.model_answer_md,
-              rubric: nextQ.rubric,
-            })
-            .select()
-            .single(),
-        ]);
-        if (uqErr || ukErr) return json({ error: (uqErr ?? ukErr)!.message }, 500);
+            .eq('id', questionId);
+          return json({ error: ukErr.message }, 500);
+        }
         return json({ question: updatedQ, answerKey: updatedK, validation: qCheck });
       }
 
@@ -367,7 +467,7 @@ Deno.serve(async (req) => {
         const assessmentId = String(body.assessmentId ?? '');
         if (!UUID.test(assessmentId)) return json({ error: 'Invalid assessmentId' }, 400);
 
-        const [{ data: assessment }, { data: logRow }] = await Promise.all([
+        const [aRes, logRes] = await Promise.all([
           admin.from('assessments').select('*').eq('id', assessmentId).maybeSingle(),
           admin
             .from('assessment_generation_logs')
@@ -377,38 +477,53 @@ Deno.serve(async (req) => {
             .limit(1)
             .maybeSingle(),
         ]);
+        if (aRes.error || logRes.error) {
+          return json({ error: (aRes.error ?? logRes.error)!.message }, 500);
+        }
+        const assessment = aRes.data;
+        const logRow = logRes.data;
         if (!assessment) return json({ error: 'Assessment not found' }, 404);
         if (assessment.status !== 'draft') {
           return json({ error: 'Only draft assessments can regenerate sample data.' }, 400);
         }
 
-        const seed = Number(body.seed) || Math.floor(1000 + Math.random() * 8999);
-        const modules = (assessment.domain_modules ?? []).filter(
-          (m: string): m is Healthy365ModuleId => m in HEALTHY365_MODULES,
-        );
-        const datasetSpec = logRow?.dataset_spec ?? {
-          user_count: 250,
-          days: 28,
-          start_date: '2026-10-01',
-          modules: modules.length ? modules : ['heart_rate_mvpa', 'steps_nsc'],
-          anomalies: [],
-        };
+        const seed = parseInt4Seed(body.seed);
+        const modules = [...new Set((assessment.domain_modules ?? []).map(String).filter(isHealthy365ModuleId))];
+        const datasetSpec = resolveDatasetSpec(logRow?.dataset_spec, modules);
 
         const synthesized = synthesizeHealthy365Dataset(datasetSpec, seed, assessment.title);
         const zipBytes = await buildZip(synthesized.files.map((f) => ({ filename: f.filename, content: f.content })));
-        const sampleDataPath = assessment.sample_data_path || `variations/${assessment.slug}/sample_data.zip`;
+        // Always scope regenerated ZIPs to this draft assessment's own slug so cloned drafts never overwrite a parent's live ZIP.
+        const sampleDataPath = `variations/${assessment.slug}/sample_data.zip`;
+
+        const { data: sharedOwners, error: sharedErr } = await admin
+          .from('assessments')
+          .select('id')
+          .eq('sample_data_path', sampleDataPath)
+          .neq('id', assessmentId)
+          .limit(1);
+        if (sharedErr) return json({ error: sharedErr.message }, 500);
+        if (sharedOwners?.length) {
+          return json({ error: 'Target sample_data_path is already referenced by another assessment.' }, 409);
+        }
 
         const { error: upErr } = await admin.storage
           .from(DATA_BUCKET)
           .upload(sampleDataPath, zipBytes, { contentType: 'application/zip', upsert: true });
         if (upErr) return json({ error: upErr.message }, 500);
 
-        await admin
+        const { data: updatedRows, error: updErr } = await admin
           .from('assessments')
           .update({ sample_data_path: sampleDataPath, sample_data_files: synthesized.sampleDataManifest })
-          .eq('id', assessmentId);
+          .eq('id', assessmentId)
+          .eq('status', 'draft')
+          .select('id');
+        if (updErr) return json({ error: updErr.message }, 500);
+        if (!updatedRows?.length) {
+          return json({ error: 'Assessment is no longer in draft status.' }, 409);
+        }
 
-        await admin.from('assessment_generation_logs').insert({
+        const { error: logErr } = await admin.from('assessment_generation_logs').insert({
           assessment_id: assessmentId,
           provider: logRow?.provider ?? 'manual',
           model: logRow?.model ?? 'data-synth',
@@ -420,6 +535,7 @@ Deno.serve(async (req) => {
           validation_report: logRow?.validation_report ?? {},
           created_by: userData.user.id,
         });
+        if (logErr) return json({ error: logErr.message }, 500);
 
         return json({ sampleDataFiles: synthesized.sampleDataManifest, anomalies: synthesized.anomalyManifest, seed });
       }
@@ -428,6 +544,6 @@ Deno.serve(async (req) => {
         return json({ error: 'Unknown action' }, 400);
     }
   } catch (e) {
-    return json({ error: e instanceof Error ? e.message : String(e) }, 500);
+    return json({ error: sanitizeErrorMessage(e) }, 500);
   }
 });

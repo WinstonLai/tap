@@ -43,17 +43,50 @@ async function deflateRaw(data: Uint8Array): Promise<{ compressed: Uint8Array; m
   }
 }
 
+const MAX_UINT16 = 0xffff;
+const MAX_UINT32 = 0xffffffff;
+
+function validateEntryFilename(filename: string, seen: Set<string>): void {
+  if (!filename || typeof filename !== 'string') {
+    throw new RangeError('ZIP entry filename must be a non-empty string');
+  }
+  if (filename.startsWith('/') || filename.startsWith('\\') || filename.includes('\\') || filename.includes('\0')) {
+    throw new RangeError(`Unsafe ZIP entry filename "${filename}"`);
+  }
+  if (filename.split('/').some((seg) => seg === '' || seg === '..' || seg === '.')) {
+    throw new RangeError(`Invalid relative path in ZIP entry filename "${filename}"`);
+  }
+  if (seen.has(filename)) {
+    throw new RangeError(`Duplicate ZIP entry filename "${filename}"`);
+  }
+  seen.add(filename);
+}
+
 export async function buildZip(entries: ZipEntryInput[]): Promise<Uint8Array> {
+  if (entries.length > MAX_UINT16) {
+    throw new RangeError(`ZIP32 supports at most ${MAX_UINT16} entries (got ${entries.length})`);
+  }
   const encoder = new TextEncoder();
+  const seenNames = new Set<string>();
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
   let offset = 0;
 
   for (const entry of entries) {
+    validateEntryFilename(entry.filename, seenNames);
     const nameBytes = encoder.encode(entry.filename);
+    if (nameBytes.length > MAX_UINT16) {
+      throw new RangeError(`ZIP entry filename exceeds ${MAX_UINT16} bytes`);
+    }
     const rawBytes = typeof entry.content === 'string' ? encoder.encode(entry.content) : entry.content;
+    if (rawBytes.length > MAX_UINT32) {
+      throw new RangeError(`ZIP32 entry "${entry.filename}" exceeds 4 GiB`);
+    }
     const crc = crc32(rawBytes);
     const { compressed, method } = await deflateRaw(rawBytes);
+    if (offset > MAX_UINT32 || compressed.length > MAX_UINT32) {
+      throw new RangeError('ZIP32 archive offset/size limit exceeded');
+    }
 
     // Local file header (30 bytes + filename)
     const localHeader = new Uint8Array(30 + nameBytes.length);

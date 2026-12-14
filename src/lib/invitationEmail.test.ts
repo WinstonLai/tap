@@ -26,8 +26,24 @@ describe('invitationEmail', () => {
     expect(res.body).toContain('Abcd-Efgh-2345');
   });
 
-  it('generates shorter password-reset wording when isNew is false', () => {
+  it('generates shorter password-reset wording, includes future Access opens, and strips subject newlines', () => {
     const res = buildInvitationEmail({
+      fullName: null,
+      email: 'cand@example.com',
+      password: 'Wxyz-1234-5678',
+      portalUrl: 'https://example.github.io/tap/',
+      assessmentTitle: 'Healthy 365\r\nInjected Header',
+      accessStartsAt: '2026-10-10T01:00:00Z',
+      accessExpiresAt: '2026-10-13T01:00:00Z',
+      isNew: false,
+      now: new Date('2026-10-08T00:00:00Z'),
+    });
+    expect(res.subject).toContain('Updated login details');
+    expect(res.subject).not.toMatch(/[\r\n]/);
+    expect(res.body).toContain('Access opens:');
+    expect(res.body).toContain('Your previous answers');
+
+    const badDateRes = buildInvitationEmail({
       fullName: null,
       email: 'cand@example.com',
       password: 'Wxyz-1234-5678',
@@ -35,9 +51,7 @@ describe('invitationEmail', () => {
       accessExpiresAt: 'invalid-date',
       isNew: false,
     });
-    expect(res.subject).toContain('Updated login details');
-    expect(res.body).toContain('Your previous answers');
-    expect(res.body).toContain('—'); // safe on invalid date
+    expect(badDateRes.body).toContain('—'); // safe on invalid date
     expect(formatDateTimeSgt('not-a-date')).toBe('—');
   });
 });
