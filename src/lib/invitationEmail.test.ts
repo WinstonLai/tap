@@ -2,56 +2,157 @@ import { describe, expect, it } from 'vitest';
 import { buildInvitationEmail } from './invitationEmail';
 import { formatDateTimeSgt } from './format';
 
-describe('invitationEmail', () => {
-  it('formats Singapore time and scheduled start wording', () => {
-    const res = buildInvitationEmail({
-      fullName: 'Mei Ling',
-      email: 'meiling@example.com',
-      password: 'Abcd-Efgh-2345',
-      portalUrl: 'https://example.github.io/tap/',
-      assessmentTitle: 'Healthy 365 MVPA Variation',
-      cycleName: '2026-Q3',
-      accessStartsAt: '2026-10-10T01:00:00Z', // 9:00 am SGT
-      accessExpiresAt: '2026-10-13T01:00:00Z',
-      isNew: true,
-      now: new Date('2026-10-08T00:00:00Z'),
-    });
+const base = {
+  fullName: 'John Luke Lim Kang',
+  email: 'johnlim.kang@gmail.com',
+  password: '5PEw-ZbcL-uG9H',
+  accessExpiresAt: '2026-10-08T09:32:00Z',
+  portalUrl: 'https://winstonlai.github.io/tap/',
+  now: new Date('2026-10-05T09:32:00Z'),
+};
 
-    expect(res.subject).toContain('Healthy 365 MVPA Variation');
-    expect(res.subject).toContain('2026-Q3');
-    expect(res.body).toContain('Hi Mei Ling,');
-    expect(res.body).toContain('Access opens:');
-    expect(res.body).toContain('SGT');
-    expect(res.body).toContain('3 days from start');
-    expect(res.body).toContain('Abcd-Efgh-2345');
+describe('buildInvitationEmail', () => {
+  it('builds the reference subject from the full name and appends cycle when provided', () => {
+    expect(buildInvitationEmail(base).subject).toBe("[Assessment] John Luke Lim Kang's Internship Tech Assessment");
+    expect(buildInvitationEmail({ ...base, cycleName: '2026-Q3' }).subject).toBe(
+      "[Assessment] John Luke Lim Kang's Internship Tech Assessment (2026-Q3)",
+    );
   });
 
-  it('generates shorter password-reset wording, includes future Access opens, and strips subject newlines', () => {
-    const res = buildInvitationEmail({
-      fullName: null,
-      email: 'cand@example.com',
-      password: 'Wxyz-1234-5678',
-      portalUrl: 'https://example.github.io/tap/',
-      assessmentTitle: 'Healthy 365\r\nInjected Header',
-      accessStartsAt: '2026-10-10T01:00:00Z',
-      accessExpiresAt: '2026-10-13T01:00:00Z',
-      isNew: false,
-      now: new Date('2026-10-08T00:00:00Z'),
-    });
-    expect(res.subject).toContain('Updated login details');
-    expect(res.subject).not.toMatch(/[\r\n]/);
-    expect(res.body).toContain('Access opens:');
-    expect(res.body).toContain('Your previous answers');
+  it('greets by first name and includes all verbatim reference content plus sample dataset note', () => {
+    const { body } = buildInvitationEmail(base);
+    expect(body.startsWith('Hi John,\n')).toBe(true);
+    expect(body).toContain(
+      'Thank you for your interest in interning with the Chief Data Officer’s Office, Health Promotion Board.',
+    );
+    expect(body).toContain('You are currently shortlisted for an internship with us.');
+    expect(body).toContain('As part of the next step of the selection process, we would require you to:');
+    expect(body).toContain('Portal: https://winstonlai.github.io/tap/');
+    expect(body).toContain('Email: johnlim.kang@gmail.com');
+    expect(body).toContain('Password: 5PEw-ZbcL-uG9H');
+    expect(body).toContain('Access expires: Oct 08, 2026, 05:32 PM SGT');
+    expect(body).toContain(
+      'Once signed in, please download the Healthy 365 sample dataset (.zip) from the welcome page before starting.',
+    );
+    expect(body).toContain(
+      'You can save and exit at any time and resume later. Your active time is shown on screen; the total time from when you first open the assessment to your submission is also recorded. Please submit before your access expires.',
+    );
+    expect(body).toContain(
+      '2. Please share any example of your past data engineering or analytics project you have worked on. Kindly ensure that all code and/or reports are submitted in PDF format, as other file formats may be blocked by the email server and could affect our assessment of your submission.',
+    );
+    expect(body).toContain(
+      'Please ensure your responses to #1 and #2 are submitted by Thursday, 8th October 2026, 05:32 PM (Singapore Time). Kindly use "Reply All" to ensure all recipients receive your submission.',
+    );
+    expect(body.endsWith('Thanks.')).toBe(true);
+  });
 
-    const badDateRes = buildInvitationEmail({
-      fullName: null,
-      email: 'cand@example.com',
-      password: 'Wxyz-1234-5678',
-      portalUrl: 'https://example.github.io/tap/',
-      accessExpiresAt: 'invalid-date',
-      isNew: false,
+  it('includes variation/cycle in the Assessment line and omits dataset reminder when hasSampleData is false', () => {
+    const withVariation = buildInvitationEmail({
+      ...base,
+      assessmentTitle: 'Healthy 365 MVPA Variation',
+      cycleName: '2026-Q3',
     });
-    expect(badDateRes.body).toContain('—'); // safe on invalid date
+    expect(withVariation.body).toContain('\n   Assessment: Healthy 365 MVPA Variation (2026-Q3)\n');
+
+    const noDupCycle = buildInvitationEmail({
+      ...base,
+      assessmentTitle: 'Healthy 365 MVPA (2026-Q3)',
+      cycleName: '2026-Q3',
+    });
+    expect(noDupCycle.body).toContain('\n   Assessment: Healthy 365 MVPA (2026-Q3)\n');
+
+    const noDataset = buildInvitationEmail({ ...base, hasSampleData: false });
+    expect(noDataset.body).not.toContain('sample dataset');
+    expect(noDataset.body).toContain('\n\n   You can save and exit');
+  });
+
+  it('derives the spelled-out time allowed from the expiry', () => {
+    expect(buildInvitationEmail(base).body).toContain('online within three days.');
+    const fiveDays = buildInvitationEmail({ ...base, accessExpiresAt: '2026-10-10T09:32:00Z' });
+    expect(fiveDays.body).toContain('online within five days.');
+  });
+
+  it('falls back when there is no name', () => {
+    for (const fullName of [null, '', '   ']) {
+      const { subject, body } = buildInvitationEmail({ ...base, fullName });
+      expect(subject).toBe('[Assessment] Internship Tech Assessment');
+      expect(body.startsWith('Hi candidate,\n')).toBe(true);
+    }
+  });
+
+  it('does not throw on an invalid expiry', () => {
+    const { body } = buildInvitationEmail({ ...base, accessExpiresAt: 'garbage' });
+    expect(body).toContain('online within the access period.');
+    expect(body).toContain('Access expires: —');
     expect(formatDateTimeSgt('not-a-date')).toBe('—');
+  });
+
+  it('spaces out and indents the numbered items so they are easy to read', () => {
+    const { body } = buildInvitationEmail({ ...base, hasSampleData: false });
+    expect(body).toContain(
+      'we would require you to:\n\n1. Complete a technical assessment online within three days.\n\n   Portal: ',
+    );
+    expect(body).toContain(
+      '\n   Email: johnlim.kang@gmail.com\n   Password: 5PEw-ZbcL-uG9H\n   Access expires: Oct 08, 2026, 05:32 PM SGT\n\n   You can save and exit',
+    );
+    expect(body).toContain('access expires.\n\n2. Please share');
+    expect(body).toContain('submission.\n\nPlease ensure your responses');
+  });
+
+  it('states when a scheduled assessment opens and counts the days from then', () => {
+    const { body } = buildInvitationEmail({
+      ...base,
+      accessStartsAt: '2026-10-07T02:00:00Z',
+      accessExpiresAt: '2026-10-10T02:00:00Z',
+    });
+    expect(body).toContain('within three days, starting from Wednesday, 7th October 2026, 10:00 AM (Singapore Time).');
+    expect(body).toContain(
+      '\n   Access opens: Oct 07, 2026, 10:00 AM SGT\n   Access expires: Oct 10, 2026, 10:00 AM SGT\n',
+    );
+    expect(body).toContain(
+      'The assessment will only be available from the access opening time above. Once signed in, please download the Healthy 365 sample dataset (.zip) from the welcome page before starting. You can save and exit',
+    );
+  });
+
+  it('keeps the start-now wording when the start time is absent or already past', () => {
+    const plain = buildInvitationEmail(base).body;
+    expect(buildInvitationEmail({ ...base, accessStartsAt: null }).body).toBe(plain);
+    expect(buildInvitationEmail({ ...base, accessStartsAt: '2026-10-01T00:00:00Z' }).body).toBe(plain);
+    expect(plain).not.toContain('Access opens');
+  });
+
+  it('sends a short password-reset message instead of the full invitation and strips newlines', () => {
+    const { subject, body } = buildInvitationEmail({
+      ...base,
+      isNew: false,
+      assessmentTitle: 'Healthy 365\r\nInjected Header',
+      cycleName: '2026-Q3\nExtra',
+    });
+    expect(subject).toBe(
+      "[Assessment] New login details for John Luke Lim Kang's Internship Tech Assessment (2026-Q3 Extra)",
+    );
+    expect(subject).not.toMatch(/[\r\n]/);
+    expect(body).toContain('sign in:\nPortal: ');
+    expect(body).toContain('\nEmail: johnlim.kang@gmail.com\nPassword: 5PEw-ZbcL-uG9H\n');
+    expect(body).toContain('Assessment: Healthy 365 Injected Header (2026-Q3 Extra)');
+    expect(body).toContain('Access expires: Oct 08, 2026, 05:32 PM SGT');
+    expect(body).toContain(
+      'Your saved answers are kept, so you can pick up where you left off. Please submit by Thursday, 8th October 2026, 05:32 PM (Singapore Time).',
+    );
+    expect(body).not.toContain('shortlisted');
+    expect(body).not.toContain('past data engineering');
+  });
+
+  it('tells a not-yet-open candidate with a new password when the assessment opens', () => {
+    const { body } = buildInvitationEmail({
+      ...base,
+      isNew: false,
+      accessStartsAt: '2026-10-07T02:00:00Z',
+    });
+    expect(body).toContain('Access opens: Oct 07, 2026, 10:00 AM SGT');
+    expect(body).toContain(
+      'You can sign in at any time, but the assessment only opens at Wednesday, 7th October 2026, 10:00 AM (Singapore Time).',
+    );
+    expect(body).not.toContain('pick up where you left off');
   });
 });
