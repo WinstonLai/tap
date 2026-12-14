@@ -23,25 +23,49 @@ export function formatDateTime(iso: string | null | undefined): string {
   }).format(d);
 }
 
+const SGT = 'Asia/Singapore';
+
+/** Newer ICU builds put a narrow no-break space before AM/PM; emails want a plain space. */
+const plainSpaces = (s: string) => s.replace(/[\u00a0\u202f]/g, ' ');
+
+/** Like formatDateTime but always in Singapore time and labelled, e.g. "Oct 08, 2026, 05:32 PM SGT". */
 export function formatDateTimeSgt(iso: string | null | undefined): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  const formatted = new Intl.DateTimeFormat('en-SG', {
-    timeZone: 'Asia/Singapore',
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
+  if (!iso || Number.isNaN(Date.parse(iso))) return '—';
+  const text = new Date(iso).toLocaleString('en-US', {
+    timeZone: SGT,
     year: 'numeric',
-    hour: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
     minute: '2-digit',
-    hour12: true,
-  }).format(d);
-  return `${formatted} SGT`;
+  });
+  return `${plainSpaces(text)} SGT`;
 }
 
+function ordinal(n: number): string {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  return `${n}${({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[n % 10] ?? 'th'}`;
+}
+
+/** Singapore-time deadline for emails, e.g. "Thursday, 8th October 2026, 05:32 PM". */
 export function formatDeadlineSgt(iso: string | null | undefined): string {
-  return formatDateTimeSgt(iso);
+  if (!iso || Number.isNaN(Date.parse(iso))) return '—';
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: SGT,
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    })
+      .formatToParts(new Date(iso))
+      .map((p) => [p.type, p.value]),
+  );
+  return `${parts.weekday}, ${ordinal(Number(parts.day))} ${parts.month} ${parts.year}, ${parts.hour}:${parts.minute} ${parts.dayPeriod}`;
 }
 
 /** Server-stamped elapsed seconds between started_at and submitted_at (or now if omitted). */
@@ -53,12 +77,31 @@ export function elapsedSeconds(startedAt: string | null | undefined, submittedAt
   return Math.round((end - start) / 1000);
 }
 
-/** Nearest whole number of days between two ISO timestamps (minimum 1). */
-export function accessDays(fromIso: string, toIso: string): number {
-  const from = Date.parse(fromIso);
-  const to = Date.parse(toIso);
-  if (Number.isNaN(from) || Number.isNaN(to) || to <= from) return 1;
-  return Math.max(1, Math.round((to - from) / 86_400_000));
+/** Whole days from `now` until `expiresAtIso`, to the nearest day, never below 1. */
+export function accessDays(expiresAtIso: string, now = Date.now()): number {
+  const to = Date.parse(expiresAtIso);
+  if (Number.isNaN(to)) return 1;
+  return Math.max(1, Math.round((to - now) / 86_400_000));
+}
+
+const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+
+/** 1 -> "one day", 3 -> "three days", 14 -> "14 days". */
+export function daysPhrase(n: number): string {
+  return `${n >= 0 && n <= 10 ? NUMBER_WORDS[n] : n} ${n === 1 ? 'day' : 'days'}`;
+}
+
+export function isExpired(iso: string | null | undefined, now = Date.now()): boolean {
+  if (!iso) return false;
+  const ms = Date.parse(iso);
+  return !Number.isNaN(ms) && now >= ms;
+}
+
+/** True while a scheduled start is still in the future. No start time (or an unreadable one) means open. */
+export function isScheduled(startsAtIso: string | null | undefined, now = Date.now()): boolean {
+  if (!startsAtIso) return false;
+  const ms = Date.parse(startsAtIso);
+  return !Number.isNaN(ms) && now < ms;
 }
 
 export function toLocalDateTimeInput(iso: string | null | undefined): string {
