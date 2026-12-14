@@ -4,10 +4,11 @@ export function isPermanentSaveError(err: unknown): boolean {
   const e = err as { code?: unknown; status?: unknown; message?: unknown };
   const code = String(e.code ?? '');
   const msg = String(e.message ?? '');
+  if (Number(e.status) === 413) return true;
   // Postgres check_violation (23514), string_data_right_truncation (22001), invalid_text_representation (22P02),
   // foreign_key_violation (23503), RLS insufficient_privilege (42501)
   if (/^(23514|22001|22P02|23503|42501)$/.test(code)) return true;
-  if (/answers_size_limits|answers_diagram_png_format|answers_total_size_limit|row-level security/i.test(msg)) {
+  if (/answers_size_limits|answers_diagram_png_format|answers_total_size_limit|row-level security|payload too large|request entity too large|\b413\b/i.test(msg)) {
     return true;
   }
   return false;
@@ -18,7 +19,7 @@ export function describeSaveError(err: unknown): string {
   if (/answers_total_size_limit/i.test(msg)) {
     return 'Your total saved answers exceed the 15 MB limit. Try removing large pasted images from diagrams.';
   }
-  if (/answers_size_limits|answers_diagram_png_format/i.test(msg)) {
+  if (/answers_size_limits|answers_diagram_png_format|payload too large|request entity too large|\b413\b/i.test(msg)) {
     return 'This answer exceeds the maximum allowed size. Try shortening text or removing pasted images.';
   }
   if (/row-level security|ACCESS_EXPIRED|42501/i.test(msg)) {

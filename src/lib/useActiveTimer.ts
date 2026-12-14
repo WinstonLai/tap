@@ -25,45 +25,70 @@ export function useActiveTimer({
   const lastActivityRef = useRef<number>(Date.now());
   const lastFailedAtRef = useRef<number>(0);
   const isPausedRef = useRef<boolean>(false);
+  const heartbeatInFlightRef = useRef<boolean>(false);
+  const pauseSeqRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
   const onUpdateRef = useRef(onCandidateUpdate);
   const onAccessErrorRef = useRef(onAccessError);
   onUpdateRef.current = onCandidateUpdate;
   onAccessErrorRef.current = onAccessError;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     setActiveSeconds(initialSeconds);
   }, [initialSeconds]);
 
   const sendHeartbeat = useCallback(async () => {
-    if (!enabled) return;
+    if (!enabled || heartbeatInFlightRef.current) return;
     if (document.visibilityState !== 'visible') return;
     const now = Date.now();
     if (now - lastActivityRef.current > IDLE_TIMEOUT_MS) return;
     if (now - lastFailedAtRef.current < RETRY_COOLDOWN_MS) return;
 
-    const { data, error } = await supabase.rpc('heartbeat');
-    if (error) {
+    heartbeatInFlightRef.current = true;
+    const seqAtStart = pauseSeqRef.current;
+    try {
+      const { data, error } = await supabase.rpc('heartbeat');
+      if (!mountedRef.current) return;
+      if (error) {
+        lastFailedAtRef.current = Date.now();
+        const msg = String(error.message ?? '');
+        if (msg.includes('ACCESS_EXPIRED')) onAccessErrorRef.current?.('ACCESS_EXPIRED');
+        if (msg.includes('ACCESS_NOT_STARTED')) onAccessErrorRef.current?.('ACCESS_NOT_STARTED');
+        return;
+      }
+      // If pause() ran or the tab hid while heartbeat() was in flight, do not un-pause; re-issue pause_timer()
+      if (seqAtStart !== pauseSeqRef.current || document.visibilityState !== 'visible') {
+        void supabase.rpc('pause_timer');
+        return;
+      }
+      if (data) {
+        const c = data as Candidate;
+        setActiveSeconds(c.active_seconds);
+        isPausedRef.current = false;
+        setIsPaused(false);
+        onUpdateRef.current?.(c);
+      }
+    } catch {
       lastFailedAtRef.current = Date.now();
-      const msg = String(error.message ?? '');
-      if (msg.includes('ACCESS_EXPIRED')) onAccessErrorRef.current?.('ACCESS_EXPIRED');
-      if (msg.includes('ACCESS_NOT_STARTED')) onAccessErrorRef.current?.('ACCESS_NOT_STARTED');
-      return;
-    }
-    if (data) {
-      const c = data as Candidate;
-      setActiveSeconds(c.active_seconds);
-      isPausedRef.current = false;
-      setIsPaused(false);
-      onUpdateRef.current?.(c);
+    } finally {
+      heartbeatInFlightRef.current = false;
     }
   }, [enabled]);
 
   const pause = useCallback(async () => {
     if (!enabled) return;
+    pauseSeqRef.current += 1;
     isPausedRef.current = true;
-    setIsPaused(true);
+    if (mountedRef.current) setIsPaused(true);
     const { data } = await supabase.rpc('pause_timer');
-    if (data) {
+    if (data && mountedRef.current) {
       const c = data as Candidate;
       setActiveSeconds(c.active_seconds);
       onUpdateRef.current?.(c);

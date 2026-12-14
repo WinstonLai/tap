@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { sanitizeDiagramScene, hasDiagramContent } from './diagramScene';
 import {
   clampZoom,
   computeCenteredZoom,
@@ -10,12 +11,16 @@ import {
 } from './diagramViewer';
 
 describe('diagramViewer helpers', () => {
-  it('sanitizes candidate diagram scenes for read-only viewing', () => {
+  it('sanitizes candidate diagram scenes for read-only viewing and prunes orphaned files & dangerous elements', () => {
     const prepared = prepareViewerScene({
       elements: [
-        { id: 'keep-1', type: 'rectangle', isDeleted: false },
+        { id: 'keep-1', type: 'rectangle', isDeleted: false, link: 'https://evil.example', customData: { x: 1 } },
         { id: 'drop-1', type: 'text', isDeleted: true },
         { id: 'keep-2', type: 'arrow' },
+        { id: 'keep-img', type: 'image', fileId: 'img1', isDeleted: false },
+        { id: 'drop-iframe', type: 'iframe', isDeleted: false, customData: { generationData: { html: '<script>alert(1)</script>' } } },
+        { id: 'drop-embed', type: 'embeddable', isDeleted: false, link: 'https://evil.example' },
+        { id: 'drop-magic', type: 'magicframe', isDeleted: false },
       ],
       appState: {
         viewBackgroundColor: '#000000',
@@ -23,18 +28,27 @@ describe('diagramViewer helpers', () => {
       },
       files: {
         img1: { id: 'img1', mimeType: 'image/png', dataURL: 'data:image/png;base64,AA==' },
+        orphanImg: { id: 'orphanImg', mimeType: 'image/png', dataURL: 'data:image/png;base64,BBBB' },
       },
     });
 
-    expect(prepared.elements).toHaveLength(2);
-    expect(prepared.elements.map((e) => e.id)).toEqual(['keep-1', 'keep-2']);
+    expect(prepared.elements).toHaveLength(3);
+    expect(prepared.elements.map((e) => e.id)).toEqual(['keep-1', 'keep-2', 'keep-img']);
+    expect(prepared.elements[0]).not.toHaveProperty('customData');
+    expect(prepared.elements[0]).not.toHaveProperty('link');
     expect(prepared.appState).toEqual({ viewBackgroundColor: '#ffffff' });
     expect(prepared.files).toHaveProperty('img1');
+    expect(prepared.files).not.toHaveProperty('orphanImg');
 
     const empty = prepareViewerScene(null);
     expect(empty.elements).toEqual([]);
     expect(empty.appState).toEqual({ viewBackgroundColor: '#ffffff' });
     expect(empty.files).toEqual({});
+
+    // Malformed non-array elements from REST API do not crash sanitizeDiagramScene or hasDiagramContent
+    const malformed = { elements: {} as unknown as Record<string, unknown>[] };
+    expect(sanitizeDiagramScene(malformed.elements).elements).toEqual([]);
+    expect(hasDiagramContent(malformed)).toBe(false);
   });
 
   it('steps cleanly through zoom presets in both directions', () => {

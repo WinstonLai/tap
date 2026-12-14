@@ -159,24 +159,21 @@ $$;
 create or replace function public.candidate_has_access() returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (
-    select 1 from public.candidates
-    where id = auth.uid()
-      and is_active
-      and now() < access_expires_at
-      and (access_starts_at is null or now() >= access_starts_at)
+    select 1
+    from public.candidates c
+    join public.assessments a on a.id = c.assessment_id
+    where c.id = auth.uid()
+      and c.is_active
+      and c.status <> 'submitted'
+      and a.status = 'published'
+      and now() < c.access_expires_at
+      and (c.access_starts_at is null or now() >= c.access_starts_at)
   );
 $$;
 
 create or replace function public.candidate_can_edit() returns boolean
 language sql stable security definer set search_path = public as $$
-  select exists (
-    select 1 from public.candidates
-    where id = auth.uid()
-      and is_active
-      and now() < access_expires_at
-      and status <> 'submitted'
-      and (access_starts_at is null or now() >= access_starts_at)
-  );
+  select public.candidate_has_access();
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -246,7 +243,11 @@ create policy answers_admin on public.answers for all
 
 drop policy if exists answers_candidate_read on public.answers;
 create policy answers_candidate_read on public.answers for select
-  using (candidate_id = auth.uid() and assessment_id = public.candidate_assessment_id());
+  using (
+    candidate_id = auth.uid()
+    and assessment_id = public.candidate_assessment_id()
+    and public.candidate_can_edit()
+  );
 
 drop policy if exists answers_candidate_insert on public.answers;
 create policy answers_candidate_insert on public.answers for insert
@@ -305,13 +306,14 @@ to service_role;
 -- ---------------------------------------------------------------------------
 -- Active-time tracking & scheduled-start RPCs (server-authoritative)
 -- ---------------------------------------------------------------------------
-create or replace function public._bank_active_time(c public.candidates) returns integer
-language plpgsql stable as $$
+create or replace function public._bank_active_time(c public.candidates, p_now timestamptz default now()) returns integer
+language plpgsql stable set search_path = public as $$
 declare delta numeric;
 begin
   if c.last_heartbeat_at is null then return c.active_seconds; end if;
-  delta := extract(epoch from (now() - c.last_heartbeat_at));
-  if delta > 0 and delta <= 90 then
+  delta := extract(epoch from (p_now - c.last_heartbeat_at));
+  -- Ignore sub-second deltas to prevent rapid-call rounding inflation; cap gap at 90s
+  if delta >= 1 and delta <= 90 then
     return c.active_seconds + round(delta)::integer;
   end if;
   return c.active_seconds;
@@ -327,6 +329,12 @@ begin
     raise exception 'ACCESS_EXPIRED';
   end if;
   if c.status = 'submitted' then return c; end if;
+  if not exists (
+    select 1 from public.assessments a
+    where a.id = c.assessment_id and a.status = 'published'
+  ) then
+    raise exception 'ASSESSMENT_UNAVAILABLE';
+  end if;
   if c.access_starts_at is not null and now() < c.access_starts_at then
     raise exception 'ACCESS_NOT_STARTED';
   end if;
@@ -343,14 +351,18 @@ end $$;
 
 create or replace function public.pause_timer() returns public.candidates
 language plpgsql security definer set search_path = public as $$
-declare c public.candidates;
+declare
+  c public.candidates;
+  effective_now timestamptz;
 begin
   select * into c from public.candidates where id = auth.uid() for update;
   if not found then raise exception 'Not a candidate account'; end if;
-  if c.status = 'submitted' then return c; end if;
+  if c.status = 'submitted' or not c.is_active then return c; end if;
+
+  effective_now := least(now(), c.access_expires_at);
 
   update public.candidates set
-    active_seconds    = public._bank_active_time(c),
+    active_seconds    = public._bank_active_time(c, effective_now),
     last_heartbeat_at = null
   where id = c.id
   returning * into c;
@@ -367,6 +379,12 @@ begin
     raise exception 'ACCESS_EXPIRED';
   end if;
   if c.status = 'submitted' then return c; end if;
+  if not exists (
+    select 1 from public.assessments a
+    where a.id = c.assessment_id and a.status = 'published'
+  ) then
+    raise exception 'ASSESSMENT_UNAVAILABLE';
+  end if;
   if c.access_starts_at is not null and now() < c.access_starts_at then
     raise exception 'ACCESS_NOT_STARTED';
   end if;
@@ -390,6 +408,7 @@ language sql stable security definer set search_path = public as $$
     0);
 $$;
 
+revoke all on function public._bank_active_time(public.candidates, timestamptz) from public, anon;
 revoke all on function public.heartbeat()           from public, anon;
 revoke all on function public.pause_timer()       from public, anon;
 revoke all on function public.submit_assessment() from public, anon;

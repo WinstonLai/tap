@@ -22,9 +22,8 @@ export function buildMockVariationPayload(params: {
 
   const anomalies = mods.flatMap((m) => {
     const def = HEALTHY365_MODULES[m];
-    const table = def?.tables[0]?.tableName ?? 'users';
-    return (def?.anomalyTypes ?? []).slice(0, 2).map((a) => ({
-      table,
+    return (def?.anomalyTypes ?? []).slice(0, def?.tables.length > 1 ? 3 : 2).map((a) => ({
+      table: a.table,
       code: a.code,
       rate: 0.035,
       notes: a.description,

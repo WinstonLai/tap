@@ -16,20 +16,29 @@ export default function LoginPage() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!isSupabaseConfigured) {
+      setError('Supabase environment variables are not configured yet.');
+      return;
+    }
     setError(null);
     setSubmitting(true);
-    const { error: authErr } = await supabase.auth.signInWithPassword({
-      email: email.trim().toLowerCase(),
-      password,
-    });
-    setSubmitting(false);
-    if (authErr) {
-      // Map ONLY invalid credentials to the friendly message so misconfiguration errors stay visible.
-      if (/invalid login credentials/i.test(authErr.message)) {
-        setError('Incorrect email or password.');
-      } else {
-        setError(await errorMessage(authErr));
+    try {
+      const { error: authErr } = await supabase.auth.signInWithPassword({
+        email: email.trim().toLowerCase(),
+        password,
+      });
+      if (authErr) {
+        // Map ONLY invalid credentials to the friendly message so misconfiguration errors stay visible.
+        if (/invalid login credentials/i.test(authErr.message)) {
+          setError('Incorrect email or password.');
+        } else {
+          setError(await errorMessage(authErr));
+        }
       }
+    } catch (err) {
+      setError(await errorMessage(err));
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -120,7 +129,7 @@ export default function LoginPage() {
             />
           </div>
 
-          <Button type="submit" className="w-full" disabled={submitting}>
+          <Button type="submit" className="w-full" disabled={submitting || !isSupabaseConfigured}>
             {submitting ? 'Signing in…' : 'Sign in'}
           </Button>
         </form>

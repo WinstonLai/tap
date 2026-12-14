@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import { synthesizeHealthy365Dataset } from './healthy365DataGen';
-import { validateGeneratedAssessment, validateQuestion } from './validator';
+import { checkRegexSafety, normalizeGeneratedPayload, validateGeneratedAssessment, validateQuestion } from './validator';
+import { isHealthy365ModuleId } from './healthy365Domain';
 import { buildMockVariationPayload } from './mockVariation';
 import { buildZip } from './zipBuilder';
 import { callLlmJson, DEFAULT_MODELS, extractJsonObject } from './llmProviders';
@@ -140,10 +141,12 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
     expect(repaired.note).toBe('line1\nline2');
 
     const seenUrls: string[] = [];
+    const seenHeaders: Array<Record<string, string>> = [];
     const seenBodies: string[] = [];
     const mockFetch = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const s = String(url);
       seenUrls.push(s);
+      seenHeaders.push((init?.headers as Record<string, string>) ?? {});
       seenBodies.push(String(init?.body ?? ''));
       if (s.includes('generativelanguage.googleapis.com')) {
         // Simulate 503 overload on the primary Gemini model to verify automatic fallback
@@ -189,6 +192,9 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
     expect(g.model).toBe('gemini-3.8-flash'); // fell back after 503 on gemini-3.6-flash
     expect(gPrefixed.model).toBe('gemini-3.6-flash');
     expect(seenUrls[2]).toContain('/models/gemini-3.6-flash:generateContent');
+    // Gemini API key must be sent via x-goog-api-key header, never in URL query string
+    expect(seenUrls[0]).not.toContain('key=');
+    expect(seenHeaders[0]['x-goog-api-key']).toBe('k');
     expect(JSON.parse(seenBodies[1]).generationConfig.responseJsonSchema).toEqual(ASSESSMENT_JSON_SCHEMA);
     expect(extractJsonObject(g.rawText)).toEqual({ p: 'gemini' });
     expect(extractJsonObject(o.rawText)).toEqual({ p: 'openai' });
@@ -212,5 +218,214 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
     });
     expect(prompt).toContain('A1=7m, A2=8m, A3=7m (subtotal: 22 marks)');
     expect(prompt).toContain('C1=9m, C2=9m, C3=8m, C4=8m (subtotal: 34 marks)');
+  });
+
+  it('rejects advanced ReDoS patterns, allows valid SGT timezone regexes, and never executes flagged regexes', () => {
+    expect(checkRegexSafety('(a+)+$')).not.toBeNull();
+    expect(checkRegexSafety('((a+))+$')).not.toBeNull();
+    expect(checkRegexSafety('(a|a)+$')).not.toBeNull();
+    expect(checkRegexSafety('(a+){2,}')).not.toBeNull();
+    expect(checkRegexSafety('(a{1,100}){1,100}')).not.toBeNull();
+    expect(checkRegexSafety('([^)]+)+$')).not.toBeNull();
+    expect(checkRegexSafety('.*.*.*.*=')).not.toBeNull();
+    // Legitimate Healthy 365 patterns must pass
+    expect(checkRegexSafety('(\\+08:00)?')).toBeNull();
+    expect(checkRegexSafety('(220\\s*-\\s*age|max_hr)')).toBeNull();
+    expect(checkRegexSafety('(foo+)?')).toBeNull();
+
+    // validateQuestion must not hang on catastrophic regexes
+    const res = validateQuestion(
+      {
+        id: 'A1',
+        section: 'A',
+        title: 'Test',
+        answer_type: 'rich_text',
+        max_score: 10,
+        prompt_md: 'Prompt',
+        model_answer_md: `${'a'.repeat(40)}!`,
+        rubric: [{ label: 'Bad', points: 10, patterns: ['(a+)+$'], match: 'any', source: 'text' }],
+      },
+      { A: 'Section A' },
+    );
+    expect(res.errors.some((e) => e.includes('nested quantifier'))).toBe(true);
+  });
+
+  it('routes badges_healthpoints anomalies to healthpoints_ledger and generates valid redemptions', () => {
+    const mock = buildMockVariationPayload({
+      cycleName: '2026-Q3',
+      variationTheme: 'Badges & Points',
+      modules: ['badges_healthpoints'],
+      difficulty: 'intern',
+      seed: 42,
+    });
+    expect(mock.dataset_spec.anomalies.some((a) => a.table === 'healthpoints_ledger' && a.code === 'duplicate_points_credit')).toBe(true);
+    expect(mock.dataset_spec.anomalies.some((a) => a.table === 'healthpoints_ledger' && a.code === 'negative_balance_redeem')).toBe(true);
+
+    const synthesized = synthesizeHealthy365Dataset(mock.dataset_spec, 42, 'Badges Test');
+    const dupManifest = synthesized.anomalyManifest.find((m) => m.table === 'healthpoints_ledger' && m.code === 'duplicate_points_credit');
+    expect((dupManifest?.injectedCount ?? 0)).toBeGreaterThan(0);
+
+    // Verify valid redemptions (negative points_delta NOT in negative_balance_redeem manifest) exist
+    const hpCsv = synthesized.files.find((f) => f.filename === 'healthpoints_ledger.csv')!.content;
+    const negManifest = synthesized.anomalyManifest.find((m) => m.table === 'healthpoints_ledger' && m.code === 'negative_balance_redeem');
+    const badIds = new Set(negManifest?.sampleIds ?? []);
+    const validRedeems = hpCsv
+      .split('\n')
+      .slice(1)
+      .filter((line) => {
+        const cols = line.split(',');
+        return cols[3] === 'redeem' && Number(cols[5]) < 0 && !badIds.has(cols[0]);
+      });
+    expect(validRedeems.length).toBeGreaterThan(0);
+  });
+
+  it('rejects prototype-chain keys in module lists', () => {
+    expect(isHealthy365ModuleId('constructor')).toBe(false);
+    expect(isHealthy365ModuleId('toString')).toBe(false);
+    expect(isHealthy365ModuleId('steps_nsc')).toBe(true);
+
+    const mock = buildMockVariationPayload({
+      cycleName: '2026-Q3',
+      variationTheme: 'Proto Test',
+      modules: ['steps_nsc'],
+      difficulty: 'intern',
+      seed: 1,
+    });
+    const normalized = normalizeGeneratedPayload(
+      { ...mock, dataset_spec: { ...mock.dataset_spec, modules: ['constructor' as never, 'steps_nsc'] } },
+      ['steps_nsc'],
+    );
+    expect(normalized.dataset_spec.modules).toEqual(['steps_nsc']);
+  });
+
+  it('rejects non-object JSON in extractJsonObject, invalid calendar dates, negative rubric points, and unsafe ZIP paths', async () => {
+    expect(() => extractJsonObject('null')).toThrow();
+    expect(() => extractJsonObject('[1,2,3]')).toThrow();
+    expect(() => extractJsonObject('"hello"')).toThrow();
+
+    // OpenAI / Anthropic truncation checks
+    await expect(
+      callLlmJson(
+        { provider: 'openai', apiKey: 'k' },
+        's',
+        'u',
+        async () => new Response(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '{"a":1' } }] })),
+      ),
+    ).rejects.toThrow(/max token limit/i);
+    await expect(
+      callLlmJson(
+        { provider: 'anthropic', apiKey: 'k' },
+        's',
+        'u',
+        async () => new Response(JSON.stringify({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"a":1' }] })),
+      ),
+    ).rejects.toThrow(/max_tokens/i);
+
+    // Validator rejects empty title and negative rubric points
+    const badQ = validateQuestion(
+      {
+        id: 'A1',
+        section: 'A',
+        title: '',
+        answer_type: 'rich_text',
+        max_score: 10,
+        prompt_md: 'Prompt',
+        model_answer_md: 'steps',
+        rubric: [
+          { label: 'Pos', points: 12, patterns: ['steps'], match: 'any', source: 'text' },
+          { label: 'Neg', points: -2, patterns: ['never'], match: 'any', source: 'text' },
+        ],
+      },
+      { A: 'Section A' },
+    );
+    expect(badQ.errors.some((e) => e.includes('missing title'))).toBe(true);
+    expect(badQ.errors.some((e) => e.includes('positive number'))).toBe(true);
+
+    // Lowercase sections & invalid calendar dates normalize safely
+    const mock = buildMockVariationPayload({
+      cycleName: '2026-Q3',
+      variationTheme: 'Normalize',
+      modules: ['steps_nsc'],
+      difficulty: 'intern',
+      seed: 0,
+    });
+    const norm = normalizeGeneratedPayload(
+      {
+        ...mock,
+        sections: { a: 'Sec A', b: 'Sec B', c: 'Sec C', d: 'Sec D' },
+        dataset_spec: { ...mock.dataset_spec, start_date: '2026-13-45', user_count: 999 },
+      },
+      ['steps_nsc'],
+    );
+    expect(norm.sections.A).toBe('Sec A');
+    expect(norm.dataset_spec.start_date).toBe('2026-10-01');
+    expect(norm.dataset_spec.user_count).toBe(500);
+
+    // seed=0 is distinct from seed=2026
+    const run0 = synthesizeHealthy365Dataset(norm.dataset_spec, 0, 'Seed 0');
+    const run2026 = synthesizeHealthy365Dataset(norm.dataset_spec, 2026, 'Seed 2026');
+    expect(run0.files[0].content).not.toBe(run2026.files[0].content);
+
+    // ZIP path hygiene
+    await expect(buildZip([{ filename: '../evil.csv', content: 'x' }])).rejects.toThrow(RangeError);
+    await expect(buildZip([{ filename: '/abs.csv', content: 'x' }])).rejects.toThrow(RangeError);
+    await expect(
+      buildZip([
+        { filename: 'dup.csv', content: 'a' },
+        { filename: 'dup.csv', content: 'b' },
+      ]),
+    ).rejects.toThrow(RangeError);
+  });
+
+  it('keeps anomalyManifest counts aligned with actual synthesized CSV rows across HR, steps, meals, and goals', () => {
+    const spec = {
+      user_count: 150,
+      days: 20,
+      start_date: '2026-10-01',
+      modules: ['heart_rate_mvpa', 'steps_nsc', 'meal_logging_edsh', 'goals_challenges'] as const,
+      anomalies: [],
+    };
+    const syn = synthesizeHealthy365Dataset({ ...spec, modules: [...spec.modules] }, 42, 'Accuracy Check');
+
+    const hrCsv = syn.files.find((f) => f.filename === 'heart_rate_telemetry.csv')!.content.trim().split('\n').slice(1);
+    const actualUtcDrift = hrCsv.filter((r) => r.split(',')[2].endsWith('Z')).length;
+    const manifestUtcDrift = syn.anomalyManifest.find((m) => m.code === 'utc_sgt_drift')?.injectedCount ?? 0;
+    expect(manifestUtcDrift).toBe(actualUtcDrift);
+
+    const actualImpossibleBpm = hrCsv.filter((r) => {
+      const bpm = Number(r.split(',')[3]);
+      return bpm <= 25 || bpm > 235;
+    }).length;
+    const manifestImpossibleBpm = syn.anomalyManifest.find((m) => m.code === 'impossible_bpm')?.injectedCount ?? 0;
+    expect(manifestImpossibleBpm).toBe(actualImpossibleBpm);
+
+    const stepsCsv = syn.files.find((f) => f.filename === 'daily_steps.csv')!.content.trim().split('\n').slice(1);
+    const actualExtremeSteps = stepsCsv.filter((r) => {
+      const s = Number(r.split(',')[3]);
+      return s < 0 || s > 120000;
+    }).length;
+    const manifestExtremeSteps = syn.anomalyManifest.find((m) => m.code === 'extreme_or_negative_steps')?.injectedCount ?? 0;
+    expect(manifestExtremeSteps).toBe(actualExtremeSteps);
+
+    const goalsCsv = syn.files.find((f) => f.filename === 'user_goals.csv')!.content.trim().split('\n').slice(1);
+    const actualInverted = goalsCsv.filter((r) => {
+      const cols = r.split(',');
+      return cols[6] < cols[5];
+    }).length;
+    const manifestInverted = syn.anomalyManifest.find((m) => m.code === 'inverted_goal_dates')?.injectedCount ?? 0;
+    expect(manifestInverted).toBe(actualInverted);
+
+    // Count extra active rows per (user_id, goal_type) — must match overlapping_active_goals manifest
+    const activeByKey = new Map<string, number>();
+    for (const r of goalsCsv) {
+      const cols = r.split(',');
+      if (cols[7] === 'active') {
+        const k = `${cols[1]}:${cols[2]}`;
+        activeByKey.set(k, (activeByKey.get(k) ?? 0) + 1);
+      }
+    }
+    const actualOverlaps = [...activeByKey.values()].reduce((s, n) => s + Math.max(0, n - 1), 0);
+    const manifestOverlaps = syn.anomalyManifest.find((m) => m.code === 'overlapping_active_goals')?.injectedCount ?? 0;
+    expect(manifestOverlaps).toBe(actualOverlaps);
   });
 });

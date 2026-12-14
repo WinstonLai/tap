@@ -45,10 +45,12 @@ export default function CandidatesPage() {
   const [startLocal, setStartLocal] = useState('');
   const [expiryLocal, setExpiryLocal] = useState('');
   const [creating, setCreating] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
 
   // Edit access form state
   const [editStart, setEditStart] = useState('');
   const [editExpiry, setEditExpiry] = useState('');
+  const [editAccessError, setEditAccessError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -56,13 +58,29 @@ export default function CandidatesPage() {
     try {
       const [aRows, cRows, qRows, mRows] = await Promise.all([
         fetchAllRows<Assessment>((from, to) =>
-          supabase.from('assessments').select('*').order('created_at', { ascending: false }).range(from, to),
+          supabase
+            .from('assessments')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: true })
+            .range(from, to),
         ),
         fetchAllRows<Candidate>((from, to) =>
-          supabase.from('candidates').select('*').order('created_at', { ascending: false }).range(from, to),
+          supabase
+            .from('candidates')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: true })
+            .range(from, to),
         ),
         fetchAllRows<Question>((from, to) =>
-          supabase.from('questions').select('*').order('assessment_id').order('sort_order').range(from, to),
+          supabase
+            .from('questions')
+            .select('*')
+            .order('assessment_id')
+            .order('sort_order')
+            .order('id', { ascending: true })
+            .range(from, to),
         ),
         fetchAllRows<Mark>((from, to) =>
           supabase.from('marks').select('*').order('candidate_id').order('question_id').range(from, to),
@@ -132,6 +150,7 @@ export default function CandidatesPage() {
     setEmail('');
     setFullName('');
     setScheduleMode('now');
+    setAddError(null);
     const now = new Date();
     const exp = new Date(now.getTime() + 3 * 86_400_000);
     setStartLocal(toLocalDateTimeInput(new Date(now.getTime() + 3600_000).toISOString()));
@@ -144,35 +163,58 @@ export default function CandidatesPage() {
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
+    setAddError(null);
     setError(null);
-    setCreating(true);
-    const expiresIso = new Date(expiryLocal).toISOString();
-    const startsIso = scheduleMode === 'scheduled' && startLocal ? new Date(startLocal).toISOString() : undefined;
 
-    const { data, error: fnErr } = await supabase.functions.invoke('admin-candidates', {
-      body: {
-        action: 'create',
-        email,
-        full_name: fullName,
-        assessment_id: selectedAssessmentId,
-        access_expires_at: expiresIso,
-        ...(startsIso ? { access_starts_at: startsIso } : {}),
-      },
-    });
-    setCreating(false);
-    if (fnErr || !data?.candidate) {
-      setError(await errorMessage(fnErr ?? data?.error ?? 'Failed to create candidate'));
+    const expDate = new Date(expiryLocal);
+    if (!expiryLocal || Number.isNaN(expDate.getTime())) {
+      setAddError('Please enter a valid access expiry date and time.');
       return;
     }
-    const created = data.candidate as Candidate;
-    setCandidates((prev) => [created, ...prev]);
-    setAddOpen(false);
-    setCredentials({
-      candidate: created,
-      password: data.password as string,
-      isNew: true,
-      assessment: assessmentsById[created.assessment_id],
-    });
+    let startsIso: string | undefined;
+    if (scheduleMode === 'scheduled') {
+      const startDate = new Date(startLocal);
+      if (!startLocal || Number.isNaN(startDate.getTime())) {
+        setAddError('Please enter a valid scheduled start date and time.');
+        return;
+      }
+      if (startDate.getTime() >= expDate.getTime()) {
+        setAddError('The scheduled start time must be earlier than the access expiry.');
+        return;
+      }
+      startsIso = startDate.toISOString();
+    }
+
+    setCreating(true);
+    try {
+      const { data, error: fnErr } = await supabase.functions.invoke('admin-candidates', {
+        body: {
+          action: 'create',
+          email,
+          full_name: fullName,
+          assessment_id: selectedAssessmentId,
+          access_expires_at: expDate.toISOString(),
+          ...(startsIso ? { access_starts_at: startsIso } : {}),
+        },
+      });
+      if (fnErr || !data?.candidate) {
+        setAddError(await errorMessage(fnErr ?? data?.error ?? 'Failed to create candidate'));
+        return;
+      }
+      const created = data.candidate as Candidate;
+      setCandidates((prev) => [created, ...prev]);
+      setAddOpen(false);
+      setCredentials({
+        candidate: created,
+        password: data.password as string,
+        isNew: true,
+        assessment: assessmentsById[created.assessment_id],
+      });
+    } catch (err) {
+      setAddError(await errorMessage(err));
+    } finally {
+      setCreating(false);
+    }
   };
 
   const handleResetPassword = async (c: Candidate) => {
@@ -217,7 +259,9 @@ export default function CandidatesPage() {
   };
 
   const handleReopen = async (c: Candidate) => {
-    if (!window.confirm(`Reopen assessment for ${c.full_name || c.email}?`)) return;
+    if (!window.confirm(`Reopen assessment for ${c.full_name || c.email}? Existing auto-scores will be cleared until re-submitted.`)) {
+      return;
+    }
     const { data, error: updErr } = await supabase
       .from('candidates')
       .update({ status: 'in_progress', submitted_at: null })
@@ -228,7 +272,17 @@ export default function CandidatesPage() {
       setError(await errorMessage(updErr));
       return;
     }
+    // Clear stale auto-only marks (preserve any rows with manual reviewer overrides/comments)
+    await supabase
+      .from('marks')
+      .delete()
+      .eq('candidate_id', c.id)
+      .is('final_score', null)
+      .is('reviewer_comment', null);
     setCandidates((prev) => prev.map((x) => (x.id === c.id ? (data as Candidate) : x)));
+    setMarks((prev) =>
+      prev.filter((m) => m.candidate_id !== c.id || m.final_score !== null || m.reviewer_comment !== null),
+    );
   };
 
   const handleDelete = async (c: Candidate) => {
@@ -245,6 +299,7 @@ export default function CandidatesPage() {
 
   const openEditAccess = (c: Candidate) => {
     setEditAccessTarget(c);
+    setEditAccessError(null);
     setEditStart(toLocalDateTimeInput(c.access_starts_at));
     setEditExpiry(toLocalDateTimeInput(c.access_expires_at));
   };
@@ -252,9 +307,29 @@ export default function CandidatesPage() {
   const handleSaveAccess = async (e: FormEvent) => {
     e.preventDefault();
     if (!editAccessTarget) return;
+    setEditAccessError(null);
+    const expDate = new Date(editExpiry);
+    if (!editExpiry || Number.isNaN(expDate.getTime())) {
+      setEditAccessError('Please enter a valid access expiry date and time.');
+      return;
+    }
+    let startIso: string | null = null;
+    if (editStart) {
+      const startDate = new Date(editStart);
+      if (Number.isNaN(startDate.getTime())) {
+        setEditAccessError('Please enter a valid scheduled start date and time.');
+        return;
+      }
+      if (startDate.getTime() >= expDate.getTime()) {
+        setEditAccessError('Scheduled start must be before access expiry.');
+        return;
+      }
+      startIso = startDate.toISOString();
+    }
+
     const patch: Record<string, unknown> = {
-      access_expires_at: new Date(editExpiry).toISOString(),
-      access_starts_at: editStart ? new Date(editStart).toISOString() : null,
+      access_expires_at: expDate.toISOString(),
+      access_starts_at: startIso,
     };
     const { data, error: updErr } = await supabase
       .from('candidates')
@@ -263,7 +338,7 @@ export default function CandidatesPage() {
       .select()
       .single();
     if (updErr) {
-      setError(await errorMessage(updErr));
+      setEditAccessError(await errorMessage(updErr));
       return;
     }
     setCandidates((prev) => prev.map((x) => (x.id === editAccessTarget.id ? (data as Candidate) : x)));
@@ -277,43 +352,87 @@ export default function CandidatesPage() {
     setError(null);
     try {
       const assessmentIds = [...new Set(submitted.map((c) => c.assessment_id))];
-      const [keyRows, ansRows] = await Promise.all([
+      const [keyRows, qRows] = await Promise.all([
         fetchAllRows<AnswerKey>((from, to) =>
-          supabase.from('answer_key').select('*').in('assessment_id', assessmentIds).order('assessment_id').order('question_id').range(from, to),
-        ),
-        fetchAllRows<Pick<Answer, 'candidate_id' | 'assessment_id' | 'question_id' | 'rich_text_json' | 'code' | 'diagram_scene'>>((from, to) =>
           supabase
-            .from('answers')
-            .select('candidate_id,assessment_id,question_id,rich_text_json,code,diagram_scene')
-            .in('candidate_id', submitted.map((c) => c.id))
-            .order('candidate_id')
+            .from('answer_key')
+            .select('*')
+            .in('assessment_id', assessmentIds)
+            .order('assessment_id')
             .order('question_id')
+            .range(from, to),
+        ),
+        fetchAllRows<Question>((from, to) =>
+          supabase
+            .from('questions')
+            .select('*')
+            .in('assessment_id', assessmentIds)
+            .order('assessment_id')
+            .order('sort_order')
+            .order('id', { ascending: true })
             .range(from, to),
         ),
       ]);
 
       const keysByAssessment: Record<string, Record<string, AnswerKey>> = {};
       for (const k of keyRows) (keysByAssessment[k.assessment_id] ??= {})[k.question_id] = k;
+      const freshQsByAssessment: Record<string, Question[]> = {};
+      for (const q of qRows) (freshQsByAssessment[q.assessment_id] ??= []).push(q);
 
-      const answersByCand: Record<string, Record<string, Pick<Answer, 'rich_text_json' | 'code' | 'diagram_scene'>>> = {};
-      for (const a of ansRows) (answersByCand[a.candidate_id] ??= {})[a.question_id] = a;
+      // Process candidates in bounded batches to avoid HTTP 414 URI limits and huge single-response payloads
+      const BATCH_SIZE = 20;
+      const UPSERT_CHUNK = 200;
+      for (let i = 0; i < submitted.length; i += BATCH_SIZE) {
+        const batch = submitted.slice(i, i + BATCH_SIZE);
+        const batchIds = batch.map((c) => c.id);
+        setBusyMsg(`Auto-scoring candidates ${i + 1}–${Math.min(i + BATCH_SIZE, submitted.length)} of ${submitted.length}…`);
 
-      const upserts = [];
-      for (const c of submitted) {
-        const qs = questionsByAssessment[c.assessment_id] ?? [];
-        const { changed } = computeAutoMarks(
-          c.id,
-          c.assessment_id,
-          qs,
-          keysByAssessment[c.assessment_id] ?? {},
-          answersByCand[c.id] ?? {},
-          marksByCandidate[c.id] ?? {},
-        );
-        upserts.push(...changed);
-      }
-      if (upserts.length) {
-        const { error: upErr } = await supabase.from('marks').upsert(upserts, { onConflict: 'candidate_id,question_id' });
-        if (upErr) throw upErr;
+        const [ansRows, existingMarksRows] = await Promise.all([
+          fetchAllRows<Pick<Answer, 'candidate_id' | 'assessment_id' | 'question_id' | 'rich_text_json' | 'code' | 'diagram_scene'>>((from, to) =>
+            supabase
+              .from('answers')
+              .select('candidate_id,assessment_id,question_id,rich_text_json,code,diagram_scene')
+              .in('candidate_id', batchIds)
+              .order('candidate_id')
+              .order('question_id')
+              .range(from, to),
+          ),
+          fetchAllRows<Mark>((from, to) =>
+            supabase
+              .from('marks')
+              .select('*')
+              .in('candidate_id', batchIds)
+              .order('candidate_id')
+              .order('question_id')
+              .range(from, to),
+          ),
+        ]);
+
+        const answersByCand: Record<string, Record<string, Pick<Answer, 'rich_text_json' | 'code' | 'diagram_scene'>>> = {};
+        for (const a of ansRows) (answersByCand[a.candidate_id] ??= {})[a.question_id] = a;
+        const freshMarksByCand: Record<string, Record<string, Mark>> = {};
+        for (const m of existingMarksRows) (freshMarksByCand[m.candidate_id] ??= {})[m.question_id] = m;
+
+        const upserts = [];
+        for (const c of batch) {
+          const qs = freshQsByAssessment[c.assessment_id] ?? [];
+          const { changed } = computeAutoMarks(
+            c.id,
+            c.assessment_id,
+            qs,
+            keysByAssessment[c.assessment_id] ?? {},
+            answersByCand[c.id] ?? {},
+            freshMarksByCand[c.id] ?? {},
+          );
+          upserts.push(...changed);
+        }
+
+        for (let u = 0; u < upserts.length; u += UPSERT_CHUNK) {
+          const { error: upErr } = await supabase
+            .from('marks')
+            .upsert(upserts.slice(u, u + UPSERT_CHUNK), { onConflict: 'candidate_id,question_id' });
+          if (upErr) throw upErr;
+        }
       }
       await loadAll();
     } catch (e) {
@@ -331,11 +450,14 @@ export default function CandidatesPage() {
 
   const handleExportWord = async () => {
     setBusyMsg('Building Summary Word report…');
+    setError(null);
     try {
       const activeA = filterAssessmentId === 'all' ? null : assessmentsById[filterAssessmentId];
       const title = activeA ? `${activeA.cycle_name} — ${activeA.title}` : 'Healthy 365 Tech Assessment — All Batches Summary';
       const blob = await buildSummaryReportBlob(title, filteredCandidates, questionsByAssessment, marksByCandidate, assessmentsById);
       saveAs(blob, `healthy365-summary-${activeA?.slug ?? 'all'}.docx`);
+    } catch (e) {
+      setError(await errorMessage(e));
     } finally {
       setBusyMsg(null);
     }
@@ -544,6 +666,7 @@ export default function CandidatesPage() {
       {/* Add candidate modal */}
       <Modal open={addOpen} title="Add Candidate" onClose={() => setAddOpen(false)}>
         <form onSubmit={handleCreate} className="space-y-4">
+          {addError && <Alert tone="rose">{addError}</Alert>}
           <div>
             <label className="block text-sm font-medium text-slate-700">Assigned Assessment Variation</label>
             <select
@@ -653,6 +776,7 @@ export default function CandidatesPage() {
         onClose={() => setEditAccessTarget(null)}
       >
         <form onSubmit={handleSaveAccess} className="space-y-4">
+          {editAccessError && <Alert tone="rose">{editAccessError}</Alert>}
           <div>
             <label className="block text-sm font-medium text-slate-700">Scheduled Start (leave blank for immediate)</label>
             <input

@@ -51,7 +51,12 @@ export default function AssessmentsPage() {
     try {
       const [aRows, cRows] = await Promise.all([
         fetchAllRows<Assessment>((from, to) =>
-          supabase.from('assessments').select('*').order('created_at', { ascending: false }).range(from, to),
+          supabase
+            .from('assessments')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: true })
+            .range(from, to),
         ),
         fetchAllRows<Pick<Candidate, 'id' | 'assessment_id'>>((from, to) =>
           supabase.from('candidates').select('id,assessment_id').order('id').range(from, to),
@@ -100,39 +105,48 @@ export default function AssessmentsPage() {
     e.preventDefault();
     setError(null);
     setGenerating(true);
-    const { data, error: fnErr } = await supabase.functions.invoke('ai-generate-assessment', {
-      body: {
-        action: 'generate_variation',
-        cycleName,
-        variationTheme,
-        modules,
-        difficulty,
-        questionCount,
-        seed,
-        provider,
-        ...(modelOverride.trim() ? { model: modelOverride.trim() } : {}),
-        ...(customInstructions.trim() ? { customInstructions: customInstructions.trim() } : {}),
-      },
-    });
-    setGenerating(false);
-    if (fnErr || !data?.assessment) {
-      setError(await errorMessage(fnErr ?? data?.error ?? 'AI generation failed'));
-      return;
+    try {
+      const { data, error: fnErr } = await supabase.functions.invoke('ai-generate-assessment', {
+        body: {
+          action: 'generate_variation',
+          cycleName,
+          variationTheme,
+          modules,
+          difficulty,
+          questionCount,
+          seed,
+          provider,
+          ...(modelOverride.trim() ? { model: modelOverride.trim() } : {}),
+          ...(customInstructions.trim() ? { customInstructions: customInstructions.trim() } : {}),
+        },
+      });
+      if (fnErr || !data?.assessment) {
+        setError(await errorMessage(fnErr ?? data?.error ?? 'AI generation failed'));
+        return;
+      }
+      setWizardOpen(false);
+      navigate(`/admin/assessments/${(data.assessment as Assessment).id}`);
+    } catch (err) {
+      setError(await errorMessage(err));
+    } finally {
+      setGenerating(false);
     }
-    setWizardOpen(false);
-    navigate(`/admin/assessments/${(data.assessment as Assessment).id}`);
   };
 
   const handleClone = async (source: Assessment) => {
     setCloningId(source.id);
     setError(null);
+    let createdId: string | null = null;
     try {
-      const [{ data: qs }, { data: ks }] = await Promise.all([
+      const [{ data: qs, error: qFetchErr }, { data: ks, error: kFetchErr }] = await Promise.all([
         supabase.from('questions').select('*').eq('assessment_id', source.id).order('sort_order'),
         supabase.from('answer_key').select('*').eq('assessment_id', source.id),
       ]);
+      if (qFetchErr || kFetchErr) throw qFetchErr ?? kFetchErr;
+
       const suffix = Date.now().toString(36).slice(-4);
       const newSlug = `${slugify(source.slug).slice(0, 48)}-copy-${suffix}`;
+      // Do NOT copy sample_data_path verbatim: sharing a Storage path lets draft regeneration overwrite a live variation's ZIP.
       const { data: created, error: aErr } = await supabase
         .from('assessments')
         .insert({
@@ -141,14 +155,15 @@ export default function AssessmentsPage() {
           title: `${source.title} (Draft Copy)`,
           intro_md: source.intro_md,
           domain_modules: source.domain_modules,
-          sample_data_path: source.sample_data_path,
-          sample_data_files: source.sample_data_files,
+          sample_data_path: null,
+          sample_data_files: [],
           status: 'draft',
           total_marks: source.total_marks,
         })
         .select()
         .single();
       if (aErr || !created) throw aErr ?? new Error('Clone failed');
+      createdId = created.id;
 
       const qRows = ((qs ?? []) as Question[]).map((q) => ({
         assessment_id: created.id,
@@ -161,7 +176,10 @@ export default function AssessmentsPage() {
         answer_type: q.answer_type,
         max_score: q.max_score,
       }));
-      if (qRows.length) await supabase.from('questions').insert(qRows);
+      if (qRows.length) {
+        const { error: qInsErr } = await supabase.from('questions').insert(qRows);
+        if (qInsErr) throw qInsErr;
+      }
 
       const kRows = ((ks ?? []) as AnswerKey[]).map((k) => ({
         assessment_id: created.id,
@@ -169,10 +187,16 @@ export default function AssessmentsPage() {
         model_answer_md: k.model_answer_md,
         rubric: k.rubric,
       }));
-      if (kRows.length) await supabase.from('answer_key').insert(kRows);
+      if (kRows.length) {
+        const { error: kInsErr } = await supabase.from('answer_key').insert(kRows);
+        if (kInsErr) throw kInsErr;
+      }
 
       navigate(`/admin/assessments/${created.id}`);
     } catch (e) {
+      if (createdId) {
+        await supabase.from('assessments').delete().eq('id', createdId);
+      }
       setError(await errorMessage(e));
     } finally {
       setCloningId(null);

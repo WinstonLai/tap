@@ -3,6 +3,8 @@ import { fetchAllRows } from './paginate';
 import { shouldApplyRecovered } from './recovery';
 import { describeSaveError, isPermanentSaveError } from './saveErrors';
 import { buildCsp } from '../../csp';
+import { csvCell } from './csv';
+import { renderAnswerNodesHtml } from './answerHtml';
 
 describe('core portal utilities', () => {
   it('paginates past PostgREST 1000-row limit', async () => {
@@ -15,23 +17,77 @@ describe('core portal utilities', () => {
     expect(result[2499].id).toBe(2499);
   });
 
-  it('applies local recovery only when local edit is newer than server updated_at', () => {
+  it('applies local recovery when newer OR when baseServerUpdatedAt matches server version under clock skew', () => {
     expect(shouldApplyRecovered(Date.parse('2026-10-10T10:05:00Z'), '2026-10-10T10:00:00Z')).toBe(true);
     expect(shouldApplyRecovered(Date.parse('2026-10-10T09:55:00Z'), '2026-10-10T10:00:00Z')).toBe(false);
+    // Client clock 5 mins behind server, but edit was based on exact current server updated_at -> recover!
+    expect(
+      shouldApplyRecovered(
+        Date.parse('2026-10-10T09:55:00Z'),
+        '2026-10-10T10:00:00Z',
+        '2026-10-10T10:00:00Z',
+      ),
+    ).toBe(true);
     expect(shouldApplyRecovered(Date.parse('2026-10-10T09:55:00Z'), null)).toBe(true);
   });
 
-  it('classifies permanent Postgres constraint / RLS save errors accurately', () => {
+  it('classifies permanent Postgres constraint, RLS, and HTTP 413 save errors accurately', () => {
     expect(isPermanentSaveError({ code: '23514', message: 'answers_total_size_limit' })).toBe(true);
     expect(isPermanentSaveError({ code: '42501', message: 'row-level security violation' })).toBe(true);
+    expect(isPermanentSaveError({ status: 413, message: 'Payload Too Large' })).toBe(true);
     expect(isPermanentSaveError({ message: 'Failed to fetch' })).toBe(false);
     expect(describeSaveError({ message: 'answers_total_size_limit' })).toContain('15 MB');
+    expect(describeSaveError({ status: 413, message: 'Payload Too Large' })).toContain('maximum allowed size');
   });
 
-  it('builds strict production CSP scoped to configured Supabase origin only', () => {
+  it('builds strict production CSP scoped to configured Supabase origin and fails fast on missing/invalid URLs', () => {
     const csp = buildCsp('https://abc123.supabase.co');
     expect(csp).toContain("connect-src 'self' https://abc123.supabase.co");
+    expect(csp).toContain("worker-src 'self' blob:");
+    expect(csp).not.toContain("worker-src 'self' blob: data:");
     expect(csp).not.toContain('openai.com');
     expect(csp).not.toContain('googleapis.com');
+
+    expect(() => buildCsp(undefined)).toThrow(/VITE_SUPABASE_URL/);
+    expect(() => buildCsp('')).toThrow(/VITE_SUPABASE_URL/);
+    expect(() => buildCsp('   ')).toThrow(/VITE_SUPABASE_URL/);
+    expect(() => buildCsp('javascript:alert(1)')).toThrow(/VITE_SUPABASE_URL/);
+    expect(() => buildCsp('http://evil.example.com')).toThrow(/VITE_SUPABASE_URL/);
+    expect(buildCsp('http://127.0.0.1:54321')).toContain("connect-src 'self' http://127.0.0.1:54321");
+  });
+
+  it('prevents CSV formula injection even with leading whitespace, newlines, or pipes', () => {
+    expect(csvCell('=1+1')).toBe("'=1+1");
+    expect(csvCell(' =HYPERLINK("https://evil.example")')).toBe(`"' =HYPERLINK(""https://evil.example"")"`);
+    expect(csvCell('\n=1+1')).toBe(`"'\n=1+1"`);
+    expect(csvCell('|calc')).toBe("'|calc");
+    expect(csvCell('Normal Name')).toBe('Normal Name');
+  });
+
+  it('renders malformed candidate Tiptap marks safely without crashing or excessive nesting', () => {
+    const malformed = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'safe', marks: {} as unknown },
+            { type: 'text', text: 'dedup', marks: Array(5000).fill({ type: 'bold' }) },
+            { type: 'text', text: 'nulls', marks: [null, { type: 'italic' }] },
+          ],
+        },
+        {
+          type: 'heading',
+          attrs: { level: 2.7 },
+          content: [{ type: 'text', text: 'Truncated Heading' }],
+        },
+      ],
+    };
+    const html = renderAnswerNodesHtml(malformed as never);
+    expect(html).toContain('safe');
+    expect(html).toContain('<strong>dedup</strong>');
+    expect(html).not.toContain('<strong><strong>');
+    expect(html).toContain('<em>nulls</em>');
+    expect(html).toContain('<h2>Truncated Heading</h2>');
   });
 });

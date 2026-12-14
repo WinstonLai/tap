@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useState, type ReactNode } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './lib/auth';
 import LoginPage from './pages/LoginPage';
@@ -58,6 +58,14 @@ export function RequireCandidate({
   allowSubmitted?: boolean;
 }) {
   const { role, candidate, error, refreshRole, refreshCandidate, signOut } = useAuth();
+  const [serverUnlockedKey, setServerUnlockedKey] = useState<string | null>(null);
+  const unlockKey = candidate ? `${candidate.id}:${candidate.access_starts_at ?? ''}` : null;
+
+  const handleScheduledUnlocked = useCallback(() => {
+    if (unlockKey) setServerUnlockedKey(unlockKey);
+    void refreshCandidate();
+  }, [refreshCandidate, unlockKey]);
+
   if (role === 'loading') return <div className="p-8"><Spinner /></div>;
   if (role === 'error') {
     return (
@@ -102,15 +110,19 @@ export function RequireCandidate({
     );
   }
 
-  if (candidate.access_starts_at && Date.parse(candidate.access_starts_at) > Date.now()) {
-    return <ScheduledGate onUnlocked={() => void refreshCandidate()} />;
+  if (
+    candidate.access_starts_at &&
+    Date.parse(candidate.access_starts_at) > Date.now() &&
+    serverUnlockedKey !== unlockKey
+  ) {
+    return <ScheduledGate onUnlocked={handleScheduledUnlocked} />;
   }
 
   return <>{children}</>;
 }
 
 function LoginRoute() {
-  const { role, user, error, refreshRole, signOut } = useAuth();
+  const { role, candidate, user, error, refreshRole, signOut } = useAuth();
   if (role === 'loading') return <div className="p-8"><Spinner /></div>;
   if (role === 'error') {
     return (
@@ -121,7 +133,7 @@ function LoginRoute() {
     );
   }
   if (role === 'admin') return <Navigate to="/admin" replace />;
-  if (role === 'candidate') return <Navigate to="/" replace />;
+  if (role === 'candidate' && candidate) return <Navigate to="/" replace />;
   if (user && role === 'none') {
     return (
       <FullPageMessage

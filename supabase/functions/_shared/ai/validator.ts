@@ -3,7 +3,13 @@
 // every model answer scores >= 85% while an off-topic probe scores <= 20%.
 
 import {
+  DATASET_DAYS_MAX,
+  DATASET_DAYS_MIN,
+  DATASET_USER_COUNT_MAX,
+  DATASET_USER_COUNT_MIN,
   HEALTHY365_MODULES,
+  isHealthy365ModuleId,
+  isValidIsoDate,
   type GeneratedAssessmentPayload,
   type GeneratedQuestion,
   type GeneratedRubricItem,
@@ -35,13 +41,122 @@ export interface ValidationReport {
 const OFF_TOPIC_PROBE =
   'Autumn maple leaves fluttered gently across the quiet cobblestone courtyard beside terracotta benches beneath warm paper lanterns.';
 
-// Reject classic catastrophic backtracking constructs like (a+)+, (.*)+, ([a-z]+)*
-const NESTED_QUANTIFIER_RE = /\([^)]*[+*][^)]*\)[+*?]/;
+interface QuantifierInfo {
+  end: number;
+  isVariable: boolean;
+  isRepeating: boolean;
+}
+
+function readQuantifier(pattern: string, start: number): QuantifierInfo | null {
+  const ch = pattern[start];
+  if (ch === '+' || ch === '*') {
+    const end = pattern[start + 1] === '?' ? start + 2 : start + 1;
+    return { end, isVariable: true, isRepeating: true };
+  }
+  if (ch === '?') {
+    const end = pattern[start + 1] === '?' ? start + 2 : start + 1;
+    return { end, isVariable: true, isRepeating: false };
+  }
+  if (ch === '{') {
+    const m = pattern.slice(start).match(/^\{(\d+)(?:,(\d*))?\}\??/);
+    if (m) {
+      const min = Number(m[1]);
+      const hasComma = m[2] !== undefined;
+      const max = !hasComma ? min : m[2] === '' ? Infinity : Number(m[2]);
+      return {
+        end: start + m[0].length,
+        isVariable: max !== min,
+        isRepeating: max > 1,
+      };
+    }
+  }
+  return null;
+}
 
 export function checkRegexSafety(pattern: string): string | null {
   if (!pattern || typeof pattern !== 'string') return 'Empty pattern';
   if (pattern.length > 240) return 'Pattern exceeds 240 characters';
-  if (NESTED_QUANTIFIER_RE.test(pattern)) return 'Potentially catastrophic nested quantifier';
+
+  // Scan pattern to reject exponential/polynomial ReDoS constructs while allowing safe optional groups like (\+08:00)?
+  const stack: Array<{ hasVariableQuantifier: boolean; hasAlternation: boolean }> = [
+    { hasVariableQuantifier: false, hasAlternation: false },
+  ];
+  let inCharClass = false;
+  let unboundedWildcards = 0;
+
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      const next = pattern[i + 1];
+      if (!inCharClass && next && next >= '1' && next <= '9') {
+        return 'Backreferences are not allowed in rubric patterns';
+      }
+      i += 1;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      if (pattern.startsWith('(?<=', i) || pattern.startsWith('(?<!', i)) {
+        return 'Lookbehind assertions are not allowed in rubric patterns';
+      }
+      stack.push({ hasVariableQuantifier: false, hasAlternation: false });
+      if (pattern[i + 1] === '?') {
+        if (pattern[i + 2] === ':' || pattern[i + 2] === '=' || pattern[i + 2] === '!') {
+          i += 2;
+        } else if (pattern[i + 2] === '<') {
+          const closeAngle = pattern.indexOf('>', i + 3);
+          if (closeAngle !== -1) i = closeAngle;
+        }
+      }
+      continue;
+    }
+    if (ch === '|') {
+      stack[stack.length - 1].hasAlternation = true;
+      continue;
+    }
+    if (ch === ')') {
+      if (stack.length > 1) {
+        const group = stack.pop()!;
+        const q = readQuantifier(pattern, i + 1);
+        if (q) {
+          if (q.isRepeating && group.hasVariableQuantifier) {
+            return 'Potentially catastrophic nested quantifier';
+          }
+          if (q.isRepeating && group.hasAlternation) {
+            return 'Potentially catastrophic alternating quantifier';
+          }
+          if (q.isVariable || group.hasVariableQuantifier) {
+            stack[stack.length - 1].hasVariableQuantifier = true;
+          }
+          i = q.end - 1;
+        } else if (group.hasVariableQuantifier) {
+          stack[stack.length - 1].hasVariableQuantifier = true;
+        }
+      }
+      continue;
+    }
+    if (ch === '.' && (pattern[i + 1] === '*' || pattern[i + 1] === '+')) {
+      unboundedWildcards += 1;
+      if (unboundedWildcards > 2) {
+        return 'Too many unbounded wildcards (polynomial backtracking risk)';
+      }
+    }
+    const q = readQuantifier(pattern, i);
+    if (q) {
+      if (q.isVariable) {
+        stack[stack.length - 1].hasVariableQuantifier = true;
+      }
+      i = q.end - 1;
+    }
+  }
+
   try {
     new RegExp(pattern, 'i');
     return null;
@@ -63,6 +178,7 @@ export function scorePlainTextAgainstRubric(
   for (const item of rubric) {
     const regexes: RegExp[] = [];
     for (const p of item.patterns ?? []) {
+      if (checkRegexSafety(p)) continue;
       try {
         regexes.push(new RegExp(p, 'i'));
       } catch {
@@ -78,7 +194,7 @@ export function scorePlainTextAgainstRubric(
     }
   }
   return {
-    score: Math.min(maxScore, Math.round(raw * 10) / 10),
+    score: Math.max(0, Math.min(maxScore, Math.round(raw * 10) / 10)),
     matchedCount,
   };
 }
@@ -103,6 +219,7 @@ export function validateQuestion(
   if (!Number.isFinite(maxScore) || maxScore <= 0) {
     errors.push(`${q.id}: max_score must be a positive number.`);
   }
+  if (!q.title?.trim()) errors.push(`${q.id}: missing title.`);
   if (!q.prompt_md?.trim()) errors.push(`${q.id}: missing prompt_md.`);
   if (!q.model_answer_md?.trim()) errors.push(`${q.id}: missing model_answer_md.`);
 
@@ -116,6 +233,16 @@ export function validateQuestion(
 
   for (const item of rubric) {
     if (!item.label?.trim()) errors.push(`${q.id}: rubric item missing label.`);
+    const pts = Number(item.points);
+    if (!Number.isFinite(pts) || pts <= 0) {
+      errors.push(`${q.id} "${item.label}": rubric points must be a positive number.`);
+    }
+    if (item.match !== 'any' && item.match !== 'all') {
+      errors.push(`${q.id} "${item.label}": invalid match "${String(item.match)}" (expected "any" or "all").`);
+    }
+    if (!['any', 'text', 'code', 'diagram'].includes(item.source)) {
+      errors.push(`${q.id} "${item.label}": invalid source "${String(item.source)}".`);
+    }
     if (!Array.isArray(item.patterns) || item.patterns.length === 0) {
       errors.push(`${q.id} "${item.label}": must have at least one regex pattern.`);
       continue;
@@ -195,15 +322,26 @@ export function validateGeneratedAssessment(payload: GeneratedAssessmentPayload)
     errors.push(`Total max_score is ${totalMarks}, expected exactly 100.`);
   }
 
-  // Validate dataset_spec modules
+  // Validate dataset_spec modules & anomalies
   const mods = payload.dataset_spec?.modules ?? [];
+  const validCatalogAnomalies = new Set<string>();
   if (!Array.isArray(mods) || mods.length === 0) {
     errors.push('dataset_spec.modules must include at least one Healthy 365 module.');
   } else {
     for (const m of mods) {
-      if (!(m in HEALTHY365_MODULES)) {
+      if (!isHealthy365ModuleId(m)) {
         errors.push(`Unknown Healthy 365 module in dataset_spec: "${String(m)}".`);
+      } else {
+        for (const a of HEALTHY365_MODULES[m].anomalyTypes) {
+          validCatalogAnomalies.add(`${a.table}:${a.code}`);
+        }
       }
+    }
+  }
+  for (const a of payload.dataset_spec?.anomalies ?? []) {
+    const key = `${a?.table}:${a?.code}`;
+    if (!validCatalogAnomalies.has(key)) {
+      warnings.push(`dataset_spec.anomalies references unrecognized table/code "${key}".`);
     }
   }
 
@@ -227,15 +365,20 @@ export function normalizeGeneratedPayload(
   raw: GeneratedAssessmentPayload,
   fallbackModules: Healthy365ModuleId[],
 ): GeneratedAssessmentPayload {
-  const validMods = (raw.dataset_spec?.modules ?? []).filter((m): m is Healthy365ModuleId => m in HEALTHY365_MODULES);
+  const validMods = [...new Set((raw.dataset_spec?.modules ?? []).filter(isHealthy365ModuleId))];
   const modules = validMods.length ? validMods : fallbackModules;
+  const normalizedSections: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw.sections ?? {})) {
+    const key = String(k).trim().toUpperCase();
+    if (key) normalizedSections[key] = String(v ?? '').trim();
+  }
 
   return {
     assessment_info: {
       title: String(raw.assessment_info?.title ?? 'Healthy 365 Data Engineering Assessment').trim(),
       intro_md: String(raw.assessment_info?.intro_md ?? '').trim(),
     },
-    sections: raw.sections ?? {},
+    sections: normalizedSections,
     questions: (raw.questions ?? []).map((q) => ({
       id: String(q.id ?? '').trim().toUpperCase(),
       section: String(q.section ?? 'A').trim().toUpperCase(),
@@ -256,9 +399,9 @@ export function normalizeGeneratedPayload(
       })),
     })),
     dataset_spec: {
-      user_count: Math.min(600, Math.max(80, Number(raw.dataset_spec?.user_count) || 250)),
-      days: Math.min(60, Math.max(14, Number(raw.dataset_spec?.days) || 28)),
-      start_date: /^\d{4}-\d{2}-\d{2}$/.test(raw.dataset_spec?.start_date ?? '')
+      user_count: Math.min(DATASET_USER_COUNT_MAX, Math.max(DATASET_USER_COUNT_MIN, Number(raw.dataset_spec?.user_count) || 250)),
+      days: Math.min(DATASET_DAYS_MAX, Math.max(DATASET_DAYS_MIN, Number(raw.dataset_spec?.days) || 28)),
+      start_date: isValidIsoDate(raw.dataset_spec?.start_date ?? '')
         ? raw.dataset_spec.start_date
         : '2026-10-01',
       modules,

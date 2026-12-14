@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { errorMessage, supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
@@ -7,7 +7,7 @@ import { formatDuration } from '../../lib/format';
 import { isAnswered } from '../../lib/marking';
 import { useActiveTimer } from '../../lib/useActiveTimer';
 import { useAutosave } from '../../lib/useAutosave';
-import { flushAllDiagrams } from '../../lib/diagramFlush';
+import { flushAllDiagrams, hasDirtyDiagrams } from '../../lib/diagramFlush';
 import CandidateHeader from '../../components/CandidateHeader';
 import RichTextEditor from '../../components/RichTextEditor';
 import CodeEditor from '../../components/CodeEditor';
@@ -30,6 +30,8 @@ export default function AssessmentPage() {
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [savingExit, setSavingExit] = useState(false);
+  const switchingRef = useRef(false);
+  const serverUpdatedAtRef = useRef<Record<string, string | null>>({});
 
   const canEdit = Boolean(candidate && candidate.is_active && candidate.status !== 'submitted');
 
@@ -37,6 +39,7 @@ export default function AssessmentPage() {
     status: saveStatus,
     errorText: saveError,
     hasPermanentError,
+    hasUnsavedChanges,
     enqueue,
     flushAll,
     recoverLocalEdits,
@@ -68,9 +71,12 @@ export default function AssessmentPage() {
       }
       const qList = (qRes.data ?? []) as Question[];
       const serverMap: Record<string, Answer> = {};
+      const updatedAtMap: Record<string, string | null> = {};
       for (const row of (ansRes.data ?? []) as Answer[]) {
         serverMap[row.question_id] = row;
+        updatedAtMap[row.question_id] = row.updated_at ?? null;
       }
+      serverUpdatedAtRef.current = updatedAtMap;
       const { merged, recoveredCount: rec } = recoverLocalEdits(serverMap);
       setAssessment((aRes.data as Assessment | null) ?? null);
       setQuestions(qList);
@@ -117,32 +123,101 @@ export default function AssessmentPage() {
         [questionId]: { ...existing, ...patch },
       };
     });
-    enqueue(questionId, patch, channel);
+    enqueue(questionId, patch, channel, 800, serverUpdatedAtRef.current[questionId] ?? null);
+  };
+
+  // Warn before closing/reloading the tab if any edits are unsaved, in flight, or errored.
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (hasUnsavedChanges() || hasDirtyDiagrams()) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedChanges]);
+
+  const selectQuestion = async (nextId: string) => {
+    if (switchingRef.current || nextId === currentQ?.id) return;
+    switchingRef.current = true;
+    try {
+      await flushAllDiagrams();
+      setActiveId(nextId);
+    } finally {
+      switchingRef.current = false;
+    }
+  };
+
+  const handleGoOverview = async () => {
+    setSavingExit(true);
+    setLoadError(null);
+    try {
+      await flushAllDiagrams();
+      const res = await flushAll();
+      if (!res.ok) {
+        setLoadError('Could not save all answers before leaving the workspace. Please fix any save error or check your connection and try again.');
+        return;
+      }
+      await pause();
+      await refreshCandidate();
+      navigate('/');
+    } catch (e) {
+      setLoadError(await errorMessage(e));
+    } finally {
+      setSavingExit(false);
+    }
   };
 
   const handleSaveAndExit = async () => {
     setSavingExit(true);
-    await flushAllDiagrams();
-    await flushAll();
-    await pause();
-    setSavingExit(false);
-    await signOut();
+    setLoadError(null);
+    try {
+      await flushAllDiagrams();
+      const res = await flushAll();
+      if (!res.ok) {
+        setLoadError('Could not save all answers before signing out. Please resolve the save error or check your connection and try again.');
+        return;
+      }
+      await pause();
+      await signOut();
+    } catch (e) {
+      setLoadError(await errorMessage(e));
+    } finally {
+      setSavingExit(false);
+    }
   };
 
   const handleSubmit = async () => {
-    if (hasPermanentError) return;
+    if (hasPermanentError || submitting) return;
     setSubmitting(true);
-    await flushAllDiagrams();
-    await flushAll();
-    const { error } = await supabase.rpc('submit_assessment');
-    setSubmitting(false);
-    if (error) {
-      setLoadError(await errorMessage(error));
+    setLoadError(null);
+    try {
+      await flushAllDiagrams();
+      const res = await flushAll();
+      if (!res.ok) {
+        setLoadError(
+          res.hasPermanentError
+            ? 'Submission blocked: one or more answers exceed the size limit or failed validation. Please fix the highlighted issue and try again.'
+            : 'Submission blocked: could not save all answers to the server. Please check your connection and try again.',
+        );
+        setSubmitModalOpen(false);
+        return;
+      }
+      const { error } = await supabase.rpc('submit_assessment');
+      if (error) {
+        setLoadError(await errorMessage(error));
+        setSubmitModalOpen(false);
+        return;
+      }
+      await refreshCandidate();
+      navigate('/submitted', { replace: true });
+    } catch (e) {
+      setLoadError(await errorMessage(e));
       setSubmitModalOpen(false);
-      return;
+    } finally {
+      setSubmitting(false);
     }
-    await refreshCandidate();
-    navigate('/submitted', { replace: true });
   };
 
   const answeredCount = questions.filter((q) => isAnswered(answers[q.id])).length;
@@ -198,8 +273,8 @@ export default function AssessmentPage() {
               variant="secondary"
               size="sm"
               className="h-8 whitespace-nowrap"
-              onClick={() => navigate('/')}
-              disabled={savingExit}
+              onClick={handleGoOverview}
+              disabled={savingExit || submitting}
             >
               Overview
             </Button>
@@ -216,7 +291,7 @@ export default function AssessmentPage() {
               size="sm"
               className="h-8 whitespace-nowrap"
               onClick={() => setSubmitModalOpen(true)}
-              disabled={hasPermanentError}
+              disabled={hasPermanentError || Boolean(loadError) || questions.length === 0}
             >
               Review &amp; submit
             </Button>
@@ -262,10 +337,7 @@ export default function AssessmentPage() {
                   <button
                     key={q.id}
                     type="button"
-                    onClick={async () => {
-                      await flushAllDiagrams();
-                      setActiveId(q.id);
-                    }}
+                    onClick={() => void selectQuestion(q.id)}
                     className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
                       selected
                         ? 'bg-emerald-50 font-semibold text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-200'
@@ -429,24 +501,27 @@ export default function AssessmentPage() {
                 <Button
                   variant="secondary"
                   disabled={currentIdx <= 0}
-                  onClick={async () => {
-                    await flushAllDiagrams();
-                    setActiveId(questions[currentIdx - 1].id);
+                  onClick={() => {
+                    const prev = questions[currentIdx - 1];
+                    if (prev) void selectQuestion(prev.id);
                   }}
                 >
                   ← Previous
                 </Button>
                 {currentIdx < questions.length - 1 ? (
                   <Button
-                    onClick={async () => {
-                      await flushAllDiagrams();
-                      setActiveId(questions[currentIdx + 1].id);
+                    onClick={() => {
+                      const next = questions[currentIdx + 1];
+                      if (next) void selectQuestion(next.id);
                     }}
                   >
                     Next →
                   </Button>
                 ) : (
-                  <Button onClick={() => setSubmitModalOpen(true)} disabled={hasPermanentError}>
+                  <Button
+                    onClick={() => setSubmitModalOpen(true)}
+                    disabled={hasPermanentError || Boolean(loadError) || questions.length === 0}
+                  >
                     Review &amp; submit →
                   </Button>
                 )}
@@ -456,7 +531,13 @@ export default function AssessmentPage() {
         </main>
       </div>
 
-      <Modal open={submitModalOpen} title="Review & Submit Assessment" onClose={() => setSubmitModalOpen(false)}>
+      <Modal
+        open={submitModalOpen}
+        title="Review & Submit Assessment"
+        onClose={() => {
+          if (!submitting) setSubmitModalOpen(false);
+        }}
+      >
         <p className="text-sm text-slate-600">
           You have answered <strong>{answeredCount}</strong> of <strong>{questions.length}</strong> questions. Once
           submitted, you will no longer be able to edit your answers unless an administrator reopens your assessment.

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
 import { formatDateTimeSgt, formatDuration } from '../../lib/format';
@@ -8,23 +8,30 @@ import { Button } from '../../components/ui';
 export default function ScheduledGate({ onUnlocked }: { onUnlocked: () => void }) {
   const { candidate, signOut } = useAuth();
   const [remaining, setRemaining] = useState<number | null>(null);
+  const onUnlockedRef = useRef(onUnlocked);
+  onUnlockedRef.current = onUnlocked;
 
   useEffect(() => {
     let active = true;
+    let unlocked = false;
     const sync = async () => {
-      const { data } = await supabase.rpc('seconds_until_start');
-      if (!active) return;
-      const secs = Math.max(0, Number(data ?? 0));
+      const { data, error } = await supabase.rpc('seconds_until_start');
+      if (!active || error || data === null || data === undefined) return;
+      const secs = Math.max(0, Number(data));
+      if (!Number.isFinite(secs)) return;
       setRemaining(secs);
-      if (secs === 0) onUnlocked();
+      if (secs === 0 && !unlocked) {
+        unlocked = true;
+        onUnlockedRef.current();
+      }
     };
     void sync();
 
     const poll = window.setInterval(() => void sync(), 30_000);
     const tick = window.setInterval(() => {
       setRemaining((r) => {
-        if (r === null) return null;
-        if (r <= 1) {
+        if (r === null || r === 0) return r;
+        if (r === 1) {
           void sync();
           return 0;
         }
@@ -37,7 +44,7 @@ export default function ScheduledGate({ onUnlocked }: { onUnlocked: () => void }
       window.clearInterval(poll);
       window.clearInterval(tick);
     };
-  }, [onUnlocked]);
+  }, []);
 
   if (!candidate) return null;
 

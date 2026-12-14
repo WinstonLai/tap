@@ -18,10 +18,15 @@ export function buildInvitationEmail(p: InvitationParams): { subject: string; bo
   const now = p.now ?? new Date();
   const startsMs = p.accessStartsAt ? Date.parse(p.accessStartsAt) : NaN;
   const isScheduledFuture = !Number.isNaN(startsMs) && startsMs > now.getTime();
-  const titleLabel = p.assessmentTitle?.trim() || 'Healthy 365 Data Engineering Technical Assessment';
+  const stripLineBreaks = (s: string) => s.replace(/[\r\n]+/g, ' ').trim();
+  const titleLabel = stripLineBreaks(p.assessmentTitle?.trim() || 'Healthy 365 Data Engineering Technical Assessment');
+  const cycleLabel = p.cycleName ? stripLineBreaks(p.cycleName) : '';
   const deadlineStr = formatDeadlineSgt(p.accessExpiresAt);
 
   if (!p.isNew) {
+    const resetAccessLines = isScheduledFuture && p.accessStartsAt
+      ? [`Access opens: ${formatDateTimeSgt(p.accessStartsAt)}`, `Access until: ${deadlineStr}`]
+      : [`Access until: ${deadlineStr}`];
     return {
       subject: `Updated login details — ${titleLabel}`,
       body: [
@@ -32,7 +37,7 @@ export function buildInvitationEmail(p: InvitationParams): { subject: string; bo
         `Portal URL: ${p.portalUrl}`,
         `Email:      ${p.email}`,
         `Password:   ${p.password}`,
-        `Access until: ${deadlineStr}`,
+        ...resetAccessLines,
         '',
         'Your previous answers (if any) remain saved. Please keep this password confidential.',
         '',
@@ -54,7 +59,7 @@ export function buildInvitationEmail(p: InvitationParams): { subject: string; bo
     : [`Access closes: ${deadlineStr} (within ${daysPhrase})`];
 
   return {
-    subject: `Invitation: ${titleLabel}${p.cycleName ? ` (${p.cycleName})` : ''}`,
+    subject: `Invitation: ${titleLabel}${cycleLabel ? ` (${cycleLabel})` : ''}`,
     body: [
       greeting,
       '',

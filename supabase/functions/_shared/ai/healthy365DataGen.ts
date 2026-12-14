@@ -3,8 +3,14 @@
 
 import {
   BADGE_CATALOG,
+  DATASET_DAYS_MAX,
+  DATASET_DAYS_MIN,
+  DATASET_USER_COUNT_MAX,
+  DATASET_USER_COUNT_MIN,
   HEALTHPOINTS_REWARDS,
   HEALTHY365_MODULES,
+  isHealthy365ModuleId,
+  isValidIsoDate,
   SINGAPORE_MEALS,
   SINGAPORE_PLANNING_AREAS,
   TRACKER_MODELS,
@@ -83,8 +89,9 @@ function anomalyRate(anomalies: AnomalySpec[], table: string, code: string, fall
 }
 
 function buildDataDictionary(modules: Healthy365ModuleId[], title: string): string {
-  const tables = tablesForModules(modules);
-  const rules = modules.flatMap((m) => HEALTHY365_MODULES[m]?.hpbRules ?? []);
+  const uniqueMods = [...new Set(modules.filter(isHealthy365ModuleId))];
+  const tables = tablesForModules(uniqueMods);
+  const rules = uniqueMods.flatMap((m) => HEALTHY365_MODULES[m]?.hpbRules ?? []);
 
   const sections = [
     `# ${title} — Sample Data Dictionary`,
@@ -112,15 +119,15 @@ export function synthesizeHealthy365Dataset(
   seed: number,
   assessmentTitle = 'Healthy 365 Assessment',
 ): SynthesizedDataset {
-  const rng = createRng(seed || 2026);
+  const rng = createRng(Number.isFinite(seed) ? Math.trunc(seed) : 2026);
   const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rng() * arr.length)];
   const randInt = (min: number, max: number) => min + Math.floor(rng() * (max - min + 1));
 
-  const userCount = Math.min(500, Math.max(80, spec.user_count || 200));
-  const days = Math.min(45, Math.max(14, spec.days || 28));
-  const startDate = spec.start_date || '2026-10-01';
+  const userCount = Math.min(DATASET_USER_COUNT_MAX, Math.max(DATASET_USER_COUNT_MIN, Number(spec.user_count) || 200));
+  const days = Math.min(DATASET_DAYS_MAX, Math.max(DATASET_DAYS_MIN, Number(spec.days) || 28));
+  const startDate = typeof spec.start_date === 'string' && isValidIsoDate(spec.start_date) ? spec.start_date : '2026-10-01';
   const anomalies = spec.anomalies ?? [];
-  const mods = new Set(spec.modules);
+  const mods = new Set((spec.modules ?? []).filter(isHealthy365ModuleId));
 
   const files: SynthesizedFile[] = [];
   const manifest: AnomalyGroundTruth[] = [];
@@ -216,11 +223,12 @@ export function synthesizeHealthy365Dataset(
         const readingId = `HR-${padN(readingSeq++, 6)}`;
         const tzSuffix = useUtcDrift ? 'Z' : '+08:00';
         const ts = `${dateStr}T${pad2(hh)}:${pad2(mm)}:00${tzSuffix}`;
-        if (useUtcDrift && m === 0) utcDriftIds.push(readingId);
+        if (useUtcDrift) utcDriftIds.push(readingId);
 
-        let bpm = isQualifyingIntensity
+        const baseBpm = isQualifyingIntensity
           ? Math.round(u.maxHr * (0.65 + rng() * 0.22)) // Moderate to Vigorous (65-87%)
           : Math.round(u.maxHr * (0.50 + rng() * 0.12)); // Light (50-62%)
+        let bpm = baseBpm;
 
         if (rng() < impossibleRate) {
           bpm = rng() < 0.5 ? randInt(0, 22) : randInt(240, 285);
@@ -232,8 +240,11 @@ export function synthesizeHealthy365Dataset(
         if (rng() < dupRate) {
           const altDevice = u.device === 'Axtro Fit 4' ? 'Apple Health' : 'Axtro Fit 4';
           const dupId = `HR-${padN(readingSeq++, 6)}`;
-          hrRows.push([dupId, u.userId, ts, bpm + randInt(-2, 2), workoutMode, altDevice]);
+          // Derive duplicate BPM from clean baseBpm so impossible_bpm counts stay exact
+          const dupBpm = Math.max(40, Math.min(220, baseBpm + randInt(-2, 2)));
+          hrRows.push([dupId, u.userId, ts, dupBpm, workoutMode, altDevice]);
           dupHrIds.push(dupId);
+          if (useUtcDrift) utcDriftIds.push(dupId);
         }
       }
     }
@@ -271,7 +282,8 @@ export function synthesizeHealthy365Dataset(
       for (let d = 0; d < days; d++) {
         if (rng() < 0.25) continue; // natural non-sync days
         const actDate = addDays(startDate, d);
-        let steps = randInt(2200, 14500);
+        const baseSteps = randInt(2200, 14500);
+        let steps = baseSteps;
         let dist = Math.round(steps * 0.00074 * 100) / 100;
         const stepId = `STP-${padN(seq++, 6)}`;
 
@@ -281,7 +293,10 @@ export function synthesizeHealthy365Dataset(
           lateIds.push(stepId);
         }
         const syncDate = addDays(actDate, syncLagDays);
-        const syncTs = `${syncDate}T${pad2(randInt(7, 23))}:${pad2(randInt(0, 59))}:00+08:00`;
+        const baseSyncTs = `${actDate}T${pad2(randInt(7, 23))}:${pad2(randInt(0, 59))}:00+08:00`;
+        const syncTs = syncLagDays > 0
+          ? `${syncDate}T${pad2(randInt(7, 23))}:${pad2(randInt(0, 59))}:00+08:00`
+          : baseSyncTs;
 
         if (rng() < extremeRate) {
           steps = rng() < 0.5 ? -randInt(100, 1500) : randInt(135000, 220000);
@@ -294,14 +309,14 @@ export function synthesizeHealthy365Dataset(
         if (rng() < overlapRate) {
           const dupId = `STP-${padN(seq++, 6)}`;
           const altDevice = u.device === 'Apple Health' ? 'Axtro Fit 4' : 'Apple Health';
-          const altSteps = Math.max(0, steps + randInt(-650, 650));
+          const altSteps = Math.max(0, baseSteps + randInt(-650, 650));
           stepRows.push([
             dupId,
             u.userId,
             actDate,
             altSteps,
             Math.round(altSteps * 0.00074 * 100) / 100,
-            syncTs,
+            baseSyncTs,
             altDevice,
           ]);
           overlapIds.push(dupId);
@@ -350,8 +365,8 @@ export function synthesizeHealthy365Dataset(
       const ts = `${dateStr}T${pad2(hh)}:${pad2(mm)}:${pad2(ss)}+08:00`;
       const mealId = `ML-${padN(seq++, 6)}`;
 
-      let calories: number | string = dish.calories + randInt(-30, 40);
-      if (calories < 0) calories = 0;
+      const baseCalories = Math.max(0, dish.calories + randInt(-30, 40));
+      let calories: number | string = baseCalories;
       if (rng() < nullCalRate) {
         calories = rng() < 0.7 ? '' : -randInt(50, 250);
         nullCalIds.push(mealId);
@@ -372,7 +387,7 @@ export function synthesizeHealthy365Dataset(
         const dupId = `ML-${padN(seq++, 6)}`;
         const dupTs = `${dateStr}T${pad2(hh)}:${pad2(mm)}:${pad2(Math.min(59, ss + randInt(5, 18)))}+08:00`;
         mealRows.push([
-          dupId, u.userId, dupTs, dish.period, dish.name, calories, dish.sugar, dish.sodium, nutriGrade, dish.hcs, qrCode,
+          dupId, u.userId, dupTs, dish.period, dish.name, baseCalories, dish.sugar, dish.sodium, dish.nutriGrade, dish.hcs, qrCode,
         ]);
         dupQrIds.push(dupId);
       }
@@ -415,17 +430,26 @@ export function synthesizeHealthy365Dataset(
     let seq = 1;
     for (const u of users) {
       const count = randInt(1, 3);
+      // Sample distinct goal templates without replacement so only intentional ovRate rows overlap
+      const shuffled = [...templates];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
       for (let g = 0; g < count; g++) {
-        const tpl = templates[(g + Math.floor(rng() * templates.length)) % templates.length];
+        const tpl = shuffled[g];
         const goalId = `GL-${padN(seq++, 5)}`;
         let target = pick(tpl.targets);
         let gStart = addDays(startDate, -randInt(0, 14));
-        let gEnd = addDays(gStart, randInt(28, 90));
+        const baseEnd = addDays(gStart, randInt(28, 90));
+        let gEnd = baseEnd;
         const status = rng() < 0.78 ? 'active' : rng() < 0.92 ? 'completed' : 'cancelled';
 
+        let isInverted = false;
         if (rng() < invRate) {
           gEnd = addDays(gStart, -randInt(5, 20));
           invertedIds.push(goalId);
+          isInverted = true;
         }
         if (rng() < npRate) {
           target = rng() < 0.5 ? 0 : -target;
@@ -434,9 +458,9 @@ export function synthesizeHealthy365Dataset(
 
         goalRows.push([goalId, u.userId, tpl.type, target, tpl.challenge, gStart, gEnd, status]);
 
-        if (status === 'active' && rng() < ovRate) {
+        if (status === 'active' && !isInverted && rng() < ovRate) {
           const ovId = `GL-${padN(seq++, 5)}`;
-          goalRows.push([ovId, u.userId, tpl.type, pick(tpl.targets), 'Personal Goal', addDays(gStart, 5), addDays(gEnd, 15), 'active']);
+          goalRows.push([ovId, u.userId, tpl.type, pick(tpl.targets), 'Personal Goal', addDays(gStart, 5), addDays(baseEnd, 15), 'active']);
           overlapGoalIds.push(ovId);
         }
       }
@@ -505,15 +529,25 @@ export function synthesizeHealthy365Dataset(
     const negBalRate = anomalyRate(anomalies, 'healthpoints_ledger', 'negative_balance_redeem', 0.025);
 
     const earnSources = [
-      { source: 'daily_steps_tier', pts: 20 },
-      { source: 'mvpa_weekly', pts: 50 },
-      { source: 'hcs_qr_scan', pts: 15 },
-      { source: 'meal_log', pts: 10 },
+      { source: 'daily_steps_tier', pts: 40 },
+      { source: 'mvpa_weekly', pts: 150 },
+      { source: 'hcs_qr_scan', pts: 30 },
+      { source: 'meal_log', pts: 20 },
     ];
     let tSeq = 1;
     for (const u of users) {
       let balance = 0;
-      const events = randInt(4, 12);
+      // ~45% of participants carry a prior quarterly challenge milestone bonus so valid redemptions (>=750 pts) occur realistically
+      if (rng() < 0.45) {
+        const bonusTxnId = `HP-${padN(tSeq++, 6)}`;
+        const bonusRefId = `EVT-${padN(tSeq, 6)}`;
+        const bonusPts = rng() < 0.35 ? 1000 : 500;
+        const bonusTs = `${startDate}T08:00:00+08:00`;
+        balance += bonusPts;
+        hpRows.push([bonusTxnId, u.userId, bonusTs, 'earn', 'mvpa_weekly', bonusPts, bonusRefId]);
+      }
+
+      const events = randInt(5, 14);
       for (let e = 0; e < events; e++) {
         const src = pick(earnSources);
         const txnId = `HP-${padN(tSeq++, 6)}`;
@@ -532,8 +566,10 @@ export function synthesizeHealthy365Dataset(
       if (rng() < 0.35) {
         const reward = pick(HEALTHPOINTS_REWARDS);
         const txnId = `HP-${padN(tSeq++, 6)}`;
-        const ts = `${addDays(startDate, days - 1)}T18:30:00+08:00`;
+        // Always stamp redemptions after the latest possible earn timestamp (22:59:00+08:00) on the final day
+        const ts = `${addDays(startDate, days - 1)}T23:30:00+08:00`;
         if (balance >= reward.cost) {
+          balance -= reward.cost;
           hpRows.push([txnId, u.userId, ts, 'redeem', reward.name, -reward.cost, `RDM-${padN(tSeq, 5)}`]);
         } else if (rng() < negBalRate * 4) {
           // Over-redemption or inverted sign bug

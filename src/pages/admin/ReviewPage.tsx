@@ -52,6 +52,15 @@ export default function ReviewPage() {
     if (!candidateId) return;
     let active = true;
     (async () => {
+      // Clear stale state when switching candidateId so an error never leaves the prior candidate visible
+      setCandidate(null);
+      setAssessment(null);
+      setQuestions([]);
+      setAnswers({});
+      setKeys({});
+      setMarks({});
+      setRenderedDiagrams({});
+      setViewingDiagramQId(null);
       setLoading(true);
       setError(null);
       try {
@@ -80,10 +89,18 @@ export default function ReviewPage() {
         const keyMap = Object.fromEntries(((kRes.data ?? []) as AnswerKey[]).map((k) => [k.question_id, k]));
         let markMap = Object.fromEntries(((mRes.data ?? []) as Mark[]).map((m) => [m.question_id, m]));
 
-        // Automatically compute keyword auto-scores when opening review if needed
+        // Automatically compute keyword auto-scores on review.
+        // Only persist `marks` rows for submitted candidates so viewing an in-progress/not-started
+        // candidate never turns "not marked" into stale scores or corrupts competition rankings.
         const { changed, marks: computed } = computeAutoMarks(c.id, c.assessment_id, qList, keyMap, ansMap, markMap);
         if (changed.length) {
-          await supabase.from('marks').upsert(changed, { onConflict: 'candidate_id,question_id' });
+          if (c.status === 'submitted') {
+            const { error: upsertErr } = await supabase
+              .from('marks')
+              .upsert(changed, { onConflict: 'candidate_id,question_id' });
+            if (upsertErr) throw upsertErr;
+            if (!active) return;
+          }
           markMap = computed;
         }
 
@@ -98,7 +115,7 @@ export default function ReviewPage() {
         const diagEntries: Record<string, string | null> = {};
         for (const q of qList) {
           const scene = ansMap[q.id]?.diagram_scene;
-          if (scene?.elements?.length) {
+          if (hasDiagramContent(scene)) {
             try {
               diagEntries[q.id] = await renderSceneToPng(scene);
             } catch {
@@ -138,57 +155,91 @@ export default function ReviewPage() {
 
   const handleRecalculate = async () => {
     if (!candidate) return;
-    const { changed, marks: next } = computeAutoMarks(
-      candidate.id,
-      candidate.assessment_id,
-      questions,
-      keys,
-      answers,
-      marks,
-    );
-    if (changed.length) {
-      const { error: upErr } = await supabase.from('marks').upsert(changed, { onConflict: 'candidate_id,question_id' });
-      if (upErr) {
-        setError(await errorMessage(upErr));
-        return;
+    setError(null);
+    try {
+      const [ansRes, kRes, mRes] = await Promise.all([
+        supabase.from('answers').select('*').eq('candidate_id', candidate.id),
+        supabase.from('answer_key').select('*').eq('assessment_id', candidate.assessment_id),
+        supabase.from('marks').select('*').eq('candidate_id', candidate.id),
+      ]);
+      if (ansRes.error || kRes.error || mRes.error) {
+        throw ansRes.error ?? kRes.error ?? mRes.error;
       }
+      const freshAnswers = Object.fromEntries(((ansRes.data ?? []) as Answer[]).map((a) => [a.question_id, a]));
+      const freshKeys = Object.fromEntries(((kRes.data ?? []) as AnswerKey[]).map((k) => [k.question_id, k]));
+      const freshMarks = Object.fromEntries(((mRes.data ?? []) as Mark[]).map((m) => [m.question_id, m]));
+
+      const { changed, marks: next } = computeAutoMarks(
+        candidate.id,
+        candidate.assessment_id,
+        questions,
+        freshKeys,
+        freshAnswers,
+        freshMarks,
+      );
+      if (changed.length && candidate.status === 'submitted') {
+        const { error: upErr } = await supabase.from('marks').upsert(changed, { onConflict: 'candidate_id,question_id' });
+        if (upErr) throw upErr;
+      }
+      setAnswers(freshAnswers);
+      setKeys(freshKeys);
+      setMarks(next);
+    } catch (e) {
+      setError(await errorMessage(e));
     }
-    setMarks(next);
   };
 
   const handleSaveMark = async (questionId: string, finalScoreRaw: string, comment: string) => {
     if (!candidate) return;
-    setSavingQ(questionId);
+    const question = questions.find((q) => q.id === questionId);
+    const maxScore = question ? Number(question.max_score) : 100;
     const trimmed = finalScoreRaw.trim();
-    const finalScore = trimmed === '' ? null : Number(trimmed);
-    const prev = marks[questionId];
-    const row = {
-      candidate_id: candidate.id,
-      assessment_id: candidate.assessment_id,
-      question_id: questionId,
-      auto_score: prev?.auto_score ?? null,
-      rubric_hits: prev?.rubric_hits ?? null,
-      final_score: Number.isFinite(finalScore as number) ? finalScore : null,
-      reviewer_comment: comment.trim() || null,
-      reviewed_by: user?.id ?? null,
-      reviewed_at: new Date().toISOString(),
-    };
-    const { data, error: upErr } = await supabase
-      .from('marks')
-      .upsert(row, { onConflict: 'candidate_id,question_id' })
-      .select()
-      .single();
-    setSavingQ(null);
-    if (upErr) {
-      setError(await errorMessage(upErr));
-      return;
+    let finalScore: number | null = null;
+    if (trimmed !== '') {
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > maxScore) {
+        setError(`Final score for ${questionId} must be between 0 and ${maxScore} (or blank to use auto-score).`);
+        return;
+      }
+      finalScore = parsed;
     }
-    setMarks((m) => ({ ...m, [questionId]: data as Mark }));
+
+    setSavingQ(questionId);
+    setError(null);
+    try {
+      const prev = marks[questionId];
+      const row = {
+        candidate_id: candidate.id,
+        assessment_id: candidate.assessment_id,
+        question_id: questionId,
+        auto_score: prev?.auto_score ?? null,
+        rubric_hits: prev?.rubric_hits ?? null,
+        final_score: finalScore,
+        reviewer_comment: comment.trim() || null,
+        reviewed_by: user?.id ?? null,
+        reviewed_at: new Date().toISOString(),
+      };
+      const { data, error: upErr } = await supabase
+        .from('marks')
+        .upsert(row, { onConflict: 'candidate_id,question_id' })
+        .select()
+        .single();
+      if (upErr) {
+        setError(await errorMessage(upErr));
+        return;
+      }
+      setMarks((m) => ({ ...m, [questionId]: data as Mark }));
+    } catch (e) {
+      setError(await errorMessage(e));
+    } finally {
+      setSavingQ(null);
+    }
   };
 
   const handleExportWord = async () => {
     if (!candidate || !assessment) return;
     setExporting(true);
+    setError(null);
     try {
       const blob = await buildCandidateReportBlob(assessment, candidate, questions, answers, marks, keys, {
         includeRubric,
@@ -198,6 +249,8 @@ export default function ReviewPage() {
       const safeName = (candidate.full_name || candidate.email).replace(/[^a-z0-9]+/gi, '_');
       saveAs(blob, `Healthy365_Review_${safeName}.docx`);
       setExportOpen(false);
+    } catch (e) {
+      setError(await errorMessage(e));
     } finally {
       setExporting(false);
     }
@@ -487,14 +540,30 @@ function ReviewerOverrideForm({
 }) {
   const [scoreStr, setScoreStr] = useState(initialFinalScore === null ? '' : String(initialFinalScore));
   const [comment, setComment] = useState(initialComment);
+  const [validationErr, setValidationErr] = useState<string | null>(null);
 
   useEffect(() => {
     setScoreStr(initialFinalScore === null ? '' : String(initialFinalScore));
     setComment(initialComment);
+    setValidationErr(null);
   }, [initialFinalScore, initialComment]);
+
+  const handleSubmit = () => {
+    const trimmed = scoreStr.trim();
+    if (trimmed !== '') {
+      const n = Number(trimmed);
+      if (!Number.isFinite(n) || n < 0 || n > maxScore) {
+        setValidationErr(`Enter a score between 0 and ${maxScore} (or leave blank).`);
+        return;
+      }
+    }
+    setValidationErr(null);
+    onSave(scoreStr, comment);
+  };
 
   return (
     <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+      {validationErr && <p className="mb-2 text-xs font-medium text-rose-700 dark:text-rose-400">{validationErr}</p>}
       <div className="flex flex-wrap items-end gap-3">
         <div className="w-36">
           <label className="block text-xs font-medium text-slate-600">Final score override</label>
@@ -505,7 +574,10 @@ function ReviewerOverrideForm({
             max={maxScore}
             placeholder="Auto"
             value={scoreStr}
-            onChange={(e) => setScoreStr(e.target.value)}
+            onChange={(e) => {
+              setScoreStr(e.target.value);
+              if (validationErr) setValidationErr(null);
+            }}
             className="mt-1 w-full rounded-lg border border-slate-300 bg-surface px-2.5 py-1.5 text-sm text-slate-800"
           />
         </div>
@@ -519,7 +591,7 @@ function ReviewerOverrideForm({
             className="mt-1 w-full rounded-lg border border-slate-300 bg-surface px-2.5 py-1.5 text-sm text-slate-800"
           />
         </div>
-        <Button size="sm" onClick={() => onSave(scoreStr, comment)} disabled={saving}>
+        <Button size="sm" onClick={handleSubmit} disabled={saving}>
           {saving ? 'Saving…' : 'Save mark'}
         </Button>
       </div>

@@ -83,9 +83,20 @@ export default function DiagramViewerModal({
 
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const readyScheduledRef = useRef(false);
+  const readyRafRef = useRef<[number, number]>([0, 0]);
+  const mountedRef = useRef(true);
   const initialThemeRef = useRef(canvasTheme);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (readyRafRef.current[0]) window.cancelAnimationFrame(readyRafRef.current[0]);
+      if (readyRafRef.current[1]) window.cancelAnimationFrame(readyRafRef.current[1]);
+    };
+  }, []);
 
   const hasReference = Boolean(modelAnswerMd?.trim() || (rubricHits && rubricHits.length > 0));
 
@@ -309,8 +320,9 @@ export default function DiagramViewerModal({
                 apiRef.current = api;
                 if (!readyScheduledRef.current) {
                   readyScheduledRef.current = true;
-                  window.requestAnimationFrame(() => {
-                    window.requestAnimationFrame(() => {
+                  readyRafRef.current[0] = window.requestAnimationFrame(() => {
+                    readyRafRef.current[1] = window.requestAnimationFrame(() => {
+                      if (!mountedRef.current) return;
                       api.refresh();
                       api.scrollToContent(undefined, {
                         fitToViewport: true,
@@ -330,6 +342,7 @@ export default function DiagramViewerModal({
               theme={canvasTheme}
               viewModeEnabled={true}
               aiEnabled={false}
+              validateEmbeddable={false}
               autoFocus={true}
               UIOptions={VIEWER_UI_OPTIONS}
               initialData={initialData}

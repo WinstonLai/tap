@@ -61,18 +61,40 @@ export function computeCenteredZoom(
   };
 }
 
+const SAFE_VIEWER_ELEMENT_TYPES = new Set([
+  'rectangle',
+  'diamond',
+  'ellipse',
+  'arrow',
+  'line',
+  'freedraw',
+  'text',
+  'image',
+  'frame',
+]);
+
 /**
  * Sanitizes a candidate-submitted DiagramScene for read-only reviewer inspection:
- * strips deleted elements and normalizes the base background color to white so
- * both light and Excalidraw dark-mode rendering remain legible.
+ * strips deleted elements, drops non-drawing elements (iframe/embeddable/magicframe),
+ * strips customData & external links, and normalizes the base background color to white.
  */
 export function prepareViewerScene(scene: DiagramScene | null | undefined): DiagramScene {
   const cleaned = sanitizeDiagramScene(scene?.elements ?? [], undefined, scene?.files);
+  const safeElements = cleaned.elements
+    .filter((el) => typeof el.type === 'string' && SAFE_VIEWER_ELEMENT_TYPES.has(el.type))
+    .map((el) => {
+      const copy = { ...el };
+      delete copy.customData;
+      delete copy.link;
+      return copy;
+    });
+  // Re-run file pruning against surviving elements only
+  const finalCleaned = sanitizeDiagramScene(safeElements, { viewBackgroundColor: '#ffffff' }, cleaned.files);
   return {
-    elements: cleaned.elements,
+    elements: finalCleaned.elements,
     appState: {
       viewBackgroundColor: '#ffffff',
     },
-    files: cleaned.files ?? {},
+    files: finalCleaned.files ?? {},
   };
 }

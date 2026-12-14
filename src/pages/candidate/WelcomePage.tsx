@@ -12,21 +12,35 @@ export default function WelcomePage() {
   const navigate = useNavigate();
   const [assessment, setAssessment] = useState<Assessment | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     if (!candidate) return;
+    let active = true;
     (async () => {
-      const [aRes, qRes] = await Promise.all([
-        supabase.from('assessments').select('*').eq('id', candidate.assessment_id).maybeSingle(),
-        supabase.from('questions').select('*').eq('assessment_id', candidate.assessment_id).order('sort_order'),
-      ]);
-      if (aRes.error || qRes.error) setError(await errorMessage(aRes.error ?? qRes.error));
-      setAssessment((aRes.data as Assessment | null) ?? null);
-      setQuestions((qRes.data ?? []) as Question[]);
+      setLoading(true);
+      setError(null);
+      try {
+        const [aRes, qRes] = await Promise.all([
+          supabase.from('assessments').select('*').eq('id', candidate.assessment_id).maybeSingle(),
+          supabase.from('questions').select('*').eq('assessment_id', candidate.assessment_id).order('sort_order'),
+        ]);
+        if (!active) return;
+        if (aRes.error || qRes.error) setError(await errorMessage(aRes.error ?? qRes.error));
+        setAssessment((aRes.data as Assessment | null) ?? null);
+        setQuestions((qRes.data ?? []) as Question[]);
+      } catch (e) {
+        if (active) setError(await errorMessage(e));
+      } finally {
+        if (active) setLoading(false);
+      }
     })();
-  }, [candidate]);
+    return () => {
+      active = false;
+    };
+  }, [candidate?.id, candidate?.assessment_id]);
 
   const downloadSampleData = async () => {
     if (!assessment?.sample_data_path) return;
@@ -60,8 +74,14 @@ export default function WelcomePage() {
       <main className="mx-auto grid max-w-6xl gap-6 px-4 py-8 lg:grid-cols-[1fr_340px]">
         <section className="rounded-xl border border-slate-200 bg-surface p-6 shadow-sm">
           {error && <div className="mb-4"><Alert>{error}</Alert></div>}
-          {!assessment ? (
+          {loading ? (
             <Spinner label="Loading assessment instructions…" />
+          ) : !assessment ? (
+            <div className="py-6 text-sm text-slate-600">
+              {error
+                ? 'Could not load your assessment instructions. Please reload the page or contact the hiring team.'
+                : 'This assessment is not currently available. Please contact the hiring team if you believe this is an error.'}
+            </div>
           ) : (
             <>
               <div className="mb-3 flex flex-wrap items-center gap-2">

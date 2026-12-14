@@ -9,6 +9,7 @@ export interface LlmConfig {
   model?: string;
   temperature?: number;
   jsonSchema?: Record<string, unknown>;
+  timeoutMs?: number;
 }
 
 export interface LlmCompletionResult {
@@ -78,12 +79,20 @@ function sanitizeLlmJson(input: string): string {
   return out;
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
 function tryParseJson<T>(text: string): { ok: true; value: T } | { ok: false; err: string } {
   try {
-    return { ok: true, value: JSON.parse(text) as T };
+    const parsed = JSON.parse(text);
+    if (!isPlainObject(parsed)) return { ok: false, err: 'Top-level JSON value must be an object' };
+    return { ok: true, value: parsed as T };
   } catch (e1) {
     try {
-      return { ok: true, value: JSON.parse(sanitizeLlmJson(text)) as T };
+      const parsed = JSON.parse(sanitizeLlmJson(text));
+      if (!isPlainObject(parsed)) return { ok: false, err: 'Top-level JSON value must be an object' };
+      return { ok: true, value: parsed as T };
     } catch (e2) {
       const msg = e2 instanceof Error ? e2.message : String(e1);
       return { ok: false, err: msg };
@@ -125,6 +134,23 @@ export function extractJsonObject<T = unknown>(rawText: string): T {
   throw new Error(`LLM response did not contain valid JSON (length=${trimmed.length}, ${lastErr}; near: "${excerpt}").`);
 }
 
+function redactSecret(message: string, secret: string): string {
+  let out = message.replace(/([?&]key=)[^&\s)]+/gi, '$1[REDACTED]');
+  if (secret && secret.length >= 6) {
+    out = out.split(secret).join('[REDACTED]');
+    const encoded = encodeURIComponent(secret);
+    if (encoded !== secret) out = out.split(encoded).join('[REDACTED]');
+  }
+  return out;
+}
+
+function buildTimeoutSignal(timeoutMs: number): AbortSignal | undefined {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(timeoutMs);
+  }
+  return undefined;
+}
+
 export async function callLlmJson(
   config: LlmConfig,
   systemPrompt: string,
@@ -133,6 +159,7 @@ export async function callLlmJson(
 ): Promise<LlmCompletionResult> {
   const model = config.model || DEFAULT_MODELS[config.provider];
   const temperature = config.temperature ?? 0.5;
+  const timeoutMs = config.timeoutMs ?? 75_000;
 
   if (!config.apiKey) {
     throw new Error(`Missing API key for provider "${config.provider}".`);
@@ -146,28 +173,42 @@ export async function callLlmJson(
         : [requestedModel];
 
     let lastError = 'Gemini request failed.';
-    for (const geminiModel of modelsToTry) {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
-      const res = await fetchImpl(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: {
-            temperature,
-            maxOutputTokens: 32768,
-            responseMimeType: 'application/json',
-            ...(config.jsonSchema ? { responseJsonSchema: config.jsonSchema } : {}),
-            ...(/^gemini-3/i.test(geminiModel) ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
+    for (let idx = 0; idx < modelsToTry.length; idx++) {
+      const geminiModel = modelsToTry[idx];
+      const hasFallback = idx < modelsToTry.length - 1;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`;
+      let res: Response;
+      try {
+        res = await fetchImpl(endpoint, {
+          method: 'POST',
+          signal: buildTimeoutSignal(timeoutMs),
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': config.apiKey,
           },
-        }),
-      });
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+            generationConfig: {
+              temperature,
+              maxOutputTokens: 32768,
+              responseMimeType: 'application/json',
+              ...(config.jsonSchema ? { responseJsonSchema: config.jsonSchema } : {}),
+              ...(/^gemini-3/i.test(geminiModel) ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
+            },
+          }),
+        });
+      } catch (err) {
+        const msg = redactSecret(err instanceof Error ? err.message : String(err), config.apiKey);
+        lastError = `Gemini request failed (${geminiModel}): ${msg}`;
+        if (hasFallback) continue;
+        throw new Error(lastError);
+      }
       if (!res.ok) {
-        const errText = await res.text();
+        const errText = redactSecret(await res.text(), config.apiKey);
         lastError = `Gemini API error (${res.status}): ${errText.slice(0, 400)}`;
-        // On transient capacity/rate-limit spikes, try the next fallback model immediately.
-        if ((res.status === 503 || res.status === 429) && modelsToTry.length > 1) {
+        // On transient capacity/rate-limit/5xx spikes, try the next fallback model immediately.
+        if ((res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) && hasFallback) {
           continue;
         }
         throw new Error(lastError);
@@ -194,59 +235,80 @@ export async function callLlmJson(
   }
 
   if (config.provider === 'openai') {
-    const res = await fetchImpl('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetchImpl('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        signal: buildTimeoutSignal(timeoutMs),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${config.apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          temperature,
+          max_completion_tokens: 16384,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      });
+    } catch (err) {
+      throw new Error(`OpenAI request failed: ${redactSecret(err instanceof Error ? err.message : String(err), config.apiKey)}`);
+    }
     if (!res.ok) {
-      const errText = await res.text();
+      const errText = redactSecret(await res.text(), config.apiKey);
       throw new Error(`OpenAI API error (${res.status}): ${errText.slice(0, 400)}`);
     }
     const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
     };
-    const rawText = data.choices?.[0]?.message?.content ?? '';
+    const choice = data.choices?.[0];
+    const rawText = choice?.message?.content ?? '';
     if (!rawText) throw new Error('OpenAI returned an empty response.');
+    if (choice?.finish_reason === 'length') {
+      throw new Error(`OpenAI (${model}) hit max token limit before completing the JSON response. Try fewer questions or retry.`);
+    }
     return { provider: 'openai', model, rawText };
   }
 
   if (config.provider === 'anthropic') {
-    const res = await fetchImpl('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': config.apiKey,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: 16000,
-        temperature,
-        system: systemPrompt,
-        messages: [{ role: 'user', content: userPrompt }],
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetchImpl('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        signal: buildTimeoutSignal(timeoutMs),
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': config.apiKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 16000,
+          temperature,
+          system: systemPrompt,
+          messages: [{ role: 'user', content: userPrompt }],
+        }),
+      });
+    } catch (err) {
+      throw new Error(`Anthropic request failed: ${redactSecret(err instanceof Error ? err.message : String(err), config.apiKey)}`);
+    }
     if (!res.ok) {
-      const errText = await res.text();
+      const errText = redactSecret(await res.text(), config.apiKey);
       throw new Error(`Anthropic API error (${res.status}): ${errText.slice(0, 400)}`);
     }
     const data = (await res.json()) as {
+      stop_reason?: string;
       content?: Array<{ type?: string; text?: string }>;
     };
     const rawText = data.content?.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('') ?? '';
     if (!rawText) throw new Error('Anthropic returned an empty response.');
+    if (data.stop_reason === 'max_tokens') {
+      throw new Error(`Anthropic (${model}) hit max_tokens before completing the JSON response. Try fewer questions or retry.`);
+    }
     return { provider: 'anthropic', model, rawText };
   }
 

@@ -34,7 +34,7 @@ export interface Healthy365ModuleDef {
   summary: string;
   hpbRules: string[];
   tables: TableSchemaDef[];
-  anomalyTypes: { code: string; label: string; description: string }[];
+  anomalyTypes: { table: string; code: string; label: string; description: string }[];
 }
 
 export interface VariationPreset {
@@ -135,9 +135,9 @@ export const HEALTHY365_MODULES: Record<Healthy365ModuleId, Healthy365ModuleDef>
       },
     ],
     anomalyTypes: [
-      { code: 'impossible_bpm', label: 'Impossible BPM readings', description: 'BPM <= 25 or BPM > 235 (sensor spikes/dropouts).' },
-      { code: 'duplicate_hr_sync', label: 'Duplicate multi-tracker HR syncs', description: 'Same user & timestamp synced from two trackers.' },
-      { code: 'utc_sgt_drift', label: 'Timezone drift (UTC vs SGT)', description: 'Timestamps recorded with Z (UTC) instead of +08:00.' },
+      { table: 'heart_rate_telemetry', code: 'impossible_bpm', label: 'Impossible BPM readings', description: 'BPM <= 25 or BPM > 235 (sensor spikes/dropouts).' },
+      { table: 'heart_rate_telemetry', code: 'duplicate_hr_sync', label: 'Duplicate multi-tracker HR syncs', description: 'Same user & timestamp synced from two trackers.' },
+      { table: 'heart_rate_telemetry', code: 'utc_sgt_drift', label: 'Timezone drift (UTC vs SGT)', description: 'Timestamps recorded with Z (UTC) instead of +08:00.' },
     ],
   },
 
@@ -168,9 +168,9 @@ export const HEALTHY365_MODULES: Record<Healthy365ModuleId, Healthy365ModuleDef>
       },
     ],
     anomalyTypes: [
-      { code: 'multi_device_overlap', label: 'Multi-device step overlap', description: 'Multiple rows for the same user_id & activity_date from different sources.' },
-      { code: 'extreme_or_negative_steps', label: 'Negative or extreme step spikes', description: 'Negative step counts or unrealistic > 120,000 steps/day.' },
-      { code: 'late_arriving_sync', label: 'Late-arriving tracker syncs', description: 'sync_timestamp_sgt arrives 4-10 days after activity_date.' },
+      { table: 'daily_steps', code: 'multi_device_overlap', label: 'Multi-device step overlap', description: 'Multiple rows for the same user_id & activity_date from different sources.' },
+      { table: 'daily_steps', code: 'extreme_or_negative_steps', label: 'Negative or extreme step spikes', description: 'Negative step counts or unrealistic > 120,000 steps/day.' },
+      { table: 'daily_steps', code: 'late_arriving_sync', label: 'Late-arriving tracker syncs', description: 'sync_timestamp_sgt arrives 4-10 days after activity_date.' },
     ],
   },
 
@@ -205,9 +205,9 @@ export const HEALTHY365_MODULES: Record<Healthy365ModuleId, Healthy365ModuleDef>
       },
     ],
     anomalyTypes: [
-      { code: 'duplicate_qr_scan', label: 'Duplicate HCS QR scans', description: 'Identical partner_qr_code scanned multiple times within 60 seconds.' },
-      { code: 'null_calories', label: 'Missing/negative calories', description: 'Null or negative calories_kcal despite valid dish.' },
-      { code: 'invalid_nutri_grade', label: 'Invalid Nutri-Grade codes', description: 'Unexpected values like E or lowercase strings.' },
+      { table: 'meal_logs', code: 'duplicate_qr_scan', label: 'Duplicate HCS QR scans', description: 'Identical partner_qr_code scanned multiple times within 60 seconds.' },
+      { table: 'meal_logs', code: 'null_calories', label: 'Missing/negative calories', description: 'Null or negative calories_kcal despite valid dish.' },
+      { table: 'meal_logs', code: 'invalid_nutri_grade', label: 'Invalid Nutri-Grade codes', description: 'Unexpected values like E or lowercase strings.' },
     ],
   },
 
@@ -239,9 +239,9 @@ export const HEALTHY365_MODULES: Record<Healthy365ModuleId, Healthy365ModuleDef>
       },
     ],
     anomalyTypes: [
-      { code: 'inverted_goal_dates', label: 'Inverted goal date windows', description: 'end_date earlier than start_date.' },
-      { code: 'overlapping_active_goals', label: 'Overlapping active goals', description: 'Two active rows for the same user_id & goal_type with overlapping dates.' },
-      { code: 'non_positive_target', label: 'Zero or negative targets', description: 'target_value <= 0.' },
+      { table: 'user_goals', code: 'inverted_goal_dates', label: 'Inverted goal date windows', description: 'end_date earlier than start_date.' },
+      { table: 'user_goals', code: 'overlapping_active_goals', label: 'Overlapping active goals', description: 'Two active rows for the same user_id & goal_type with overlapping dates.' },
+      { table: 'user_goals', code: 'non_positive_target', label: 'Zero or negative targets', description: 'target_value <= 0.' },
     ],
   },
 
@@ -286,9 +286,9 @@ export const HEALTHY365_MODULES: Record<Healthy365ModuleId, Healthy365ModuleDef>
       },
     ],
     anomalyTypes: [
-      { code: 'duplicate_points_credit', label: 'Duplicate Healthpoints credits', description: 'Two earn rows with the same reference_event_id & user_id.' },
-      { code: 'orphaned_badge_user', label: 'Orphaned badge records', description: 'badge_awards referencing non-existent user_id.' },
-      { code: 'negative_balance_redeem', label: 'Over-redemption / wrong sign', description: 'Redemption exceeding earned points or positive points_delta on redeem.' },
+      { table: 'healthpoints_ledger', code: 'duplicate_points_credit', label: 'Duplicate Healthpoints credits', description: 'Two earn rows with the same reference_event_id & user_id.' },
+      { table: 'badge_awards', code: 'orphaned_badge_user', label: 'Orphaned badge records', description: 'badge_awards referencing non-existent user_id.' },
+      { table: 'healthpoints_ledger', code: 'negative_balance_redeem', label: 'Over-redemption / wrong sign', description: 'Redemption exceeding earned points or positive points_delta on redeem.' },
     ],
   },
 
@@ -321,8 +321,8 @@ export const HEALTHY365_MODULES: Record<Healthy365ModuleId, Healthy365ModuleDef>
       },
     ],
     anomalyTypes: [
-      { code: 'sleep_stage_mismatch', label: 'Sleep stage sum mismatch', description: 'deep + light + rem + awake does not equal duration_mins.' },
-      { code: 'sleep_end_before_start', label: 'Midnight inversion bug', description: 'sleep_end_sgt recorded on same date as sleep_start_sgt (before start).' },
+      { table: 'sleep_logs', code: 'sleep_stage_mismatch', label: 'Sleep stage sum mismatch', description: 'deep + light + rem + awake does not equal duration_mins.' },
+      { table: 'sleep_logs', code: 'sleep_end_before_start', label: 'Midnight inversion bug', description: 'sleep_end_sgt recorded on same date as sleep_start_sgt (before start).' },
     ],
   },
 };
@@ -412,9 +412,27 @@ export const HEALTHPOINTS_REWARDS = [
   { name: 'Community Donation ($5)', cost: 750 },
 ];
 
+export const DATASET_USER_COUNT_MIN = 80;
+export const DATASET_USER_COUNT_MAX = 500;
+export const DATASET_DAYS_MIN = 14;
+export const DATASET_DAYS_MAX = 45;
+
+export function isValidIsoDate(iso: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  const d = new Date(`${iso}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso;
+}
+
+export function isHealthy365ModuleId(id: string): id is Healthy365ModuleId {
+  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(HEALTHY365_MODULES, id);
+}
+
 export function tablesForModules(modules: Healthy365ModuleId[]): TableSchemaDef[] {
   const list: TableSchemaDef[] = [CORE_USERS_TABLE];
+  const seen = new Set<Healthy365ModuleId>();
   for (const mod of modules) {
+    if (!isHealthy365ModuleId(mod) || seen.has(mod)) continue;
+    seen.add(mod);
     const def = HEALTHY365_MODULES[mod];
     if (def) list.push(...def.tables);
   }
