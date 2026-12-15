@@ -1,5 +1,14 @@
 import type { DiagramScene } from './types';
 
+const FORBIDDEN_FILE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SAFE_IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+
+export function isSafeDiagramFileEntry(entry: unknown): entry is Record<string, unknown> {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+  const dataURL = (entry as Record<string, unknown>).dataURL;
+  return typeof dataURL === 'string' && SAFE_IMAGE_DATA_URL_RE.test(dataURL);
+}
+
 export function sanitizeDiagramScene(
   elements: readonly Record<string, unknown>[] | unknown,
   appState?: Record<string, unknown>,
@@ -13,19 +22,25 @@ export function sanitizeDiagramScene(
     minimalState.viewBackgroundColor = appState.viewBackgroundColor;
   }
 
-  // Prune orphaned file blobs (e.g. deleted pasted images) so shrinking a diagram actually frees DB budget.
+  // Prune orphaned or unsafe file blobs (e.g. deleted pasted images, SVG payloads, external URLs, or prototype keys)
   const prunedFiles: Record<string, unknown> = {};
-  if (files && typeof files === 'object') {
+  if (files && typeof files === 'object' && !Array.isArray(files)) {
     const usedFileIds = new Set<string>();
     for (const el of active) {
-      if (typeof el.fileId === 'string' && el.fileId) {
+      if (typeof el.fileId === 'string' && el.fileId && !FORBIDDEN_FILE_KEYS.has(el.fileId)) {
         usedFileIds.add(el.fileId);
       }
     }
     for (const id of usedFileIds) {
-      if (Object.prototype.hasOwnProperty.call(files, id)) {
-        prunedFiles[id] = files[id];
-      }
+      if (!Object.prototype.hasOwnProperty.call(files, id)) continue;
+      const entry = files[id];
+      if (!isSafeDiagramFileEntry(entry)) continue;
+      Object.defineProperty(prunedFiles, id, {
+        value: entry,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   }
 

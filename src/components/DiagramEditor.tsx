@@ -552,6 +552,11 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
             }}
             theme={theme}
             viewModeEnabled={Boolean(disabled)}
+            aiEnabled={false}
+            validateEmbeddable={false}
+            onLinkOpen={(_element, event) => {
+              event.preventDefault();
+            }}
             initialData={initialData}
             onChange={(elements, appState, files) => {
               if (disabled) return;

@@ -42,6 +42,9 @@ export default function AssessmentPage() {
   const [activeId, setActiveId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [showForceSignOut, setShowForceSignOut] = useState(false);
+  const [loadNonce, setLoadNonce] = useState(0);
   const [assessmentUnavailable, setAssessmentUnavailable] = useState(false);
   const [serverExpired, setServerExpired] = useState(false);
   const [recoveredCount, setRecoveredCount] = useState(0);
@@ -64,11 +67,15 @@ export default function AssessmentPage() {
       !serverExpired,
   );
 
+  // Reset serverExpired only when the candidate's actual access_expires_at window changes (e.g. admin extension)
+  useEffect(() => {
+    expiryRefreshedRef.current = false;
+    setServerExpired(false);
+  }, [expiresAtMs]);
+
   // Live countdown to access_expires_at (30s cadence normally, 1s cadence within the final hour)
   useEffect(() => {
     if (!Number.isFinite(expiresAtMs)) return;
-    expiryRefreshedRef.current = false;
-    setServerExpired(false);
     setNowMs(Date.now());
     const tickMs = expiresAtMs - Date.now() <= 60 * 60 * 1000 ? 1000 : 30_000;
     const id = window.setInterval(() => {
@@ -114,39 +121,48 @@ export default function AssessmentPage() {
     let active = true;
     (async () => {
       setLoading(true);
-      const [aRes, qRes, ansRes] = await Promise.all([
-        supabase.from('assessments').select('*').eq('id', candidate.assessment_id).maybeSingle(),
-        supabase.from('questions').select('*').eq('assessment_id', candidate.assessment_id).order('sort_order'),
-        supabase.from('answers').select('*').eq('candidate_id', candidate.id),
-      ]);
-      if (!active) return;
-      if (aRes.error || qRes.error || ansRes.error) {
-        setLoadError(await errorMessage(aRes.error ?? qRes.error ?? ansRes.error));
-        setLoading(false);
-        return;
+      setLoadError(null);
+      try {
+        const [aRes, qRes, ansRes] = await Promise.all([
+          supabase.from('assessments').select('*').eq('id', candidate.assessment_id).maybeSingle(),
+          supabase.from('questions').select('*').eq('assessment_id', candidate.assessment_id).order('sort_order'),
+          supabase.from('answers').select('*').eq('candidate_id', candidate.id),
+        ]);
+        if (!active) return;
+        if (aRes.error || qRes.error || ansRes.error) {
+          setLoadError(await errorMessage(aRes.error ?? qRes.error ?? ansRes.error));
+          return;
+        }
+        const assessmentData = (aRes.data as Assessment | null) ?? null;
+        const qList = (qRes.data ?? []) as Question[];
+        const unavailable = !assessmentData || qList.length === 0;
+        const serverMap: Record<string, Answer> = {};
+        const updatedAtMap: Record<string, string | null> = {};
+        for (const row of (ansRes.data ?? []) as Answer[]) {
+          serverMap[row.question_id] = row;
+          updatedAtMap[row.question_id] = row.updated_at ?? null;
+        }
+        serverUpdatedAtRef.current = updatedAtMap;
+        // Only recover & enqueue local edits when the variation is actually open to avoid doomed RLS writes
+        const { merged, recoveredCount: rec } = unavailable
+          ? { merged: serverMap, recoveredCount: 0 }
+          : recoverLocalEdits(serverMap);
+        setAssessment(assessmentData);
+        setQuestions(qList);
+        setAnswers(merged);
+        setRecoveredCount(rec);
+        setAssessmentUnavailable(unavailable);
+        if (qList.length && !activeId) setActiveId(qList[0].id);
+      } catch (e) {
+        if (active) setLoadError(await errorMessage(e));
+      } finally {
+        if (active) setLoading(false);
       }
-      const assessmentData = (aRes.data as Assessment | null) ?? null;
-      const qList = (qRes.data ?? []) as Question[];
-      const serverMap: Record<string, Answer> = {};
-      const updatedAtMap: Record<string, string | null> = {};
-      for (const row of (ansRes.data ?? []) as Answer[]) {
-        serverMap[row.question_id] = row;
-        updatedAtMap[row.question_id] = row.updated_at ?? null;
-      }
-      serverUpdatedAtRef.current = updatedAtMap;
-      const { merged, recoveredCount: rec } = recoverLocalEdits(serverMap);
-      setAssessment(assessmentData);
-      setQuestions(qList);
-      setAnswers(merged);
-      setRecoveredCount(rec);
-      setAssessmentUnavailable(!assessmentData || qList.length === 0);
-      if (qList.length && !activeId) setActiveId(qList[0].id);
-      setLoading(false);
     })();
     return () => {
       active = false;
     };
-  }, [candidate?.id, candidate?.assessment_id]);
+  }, [candidate?.id, candidate?.assessment_id, loadNonce]);
 
   // Warm the lazy Excalidraw bundle in the background if this assessment includes a diagram question.
   useEffect(() => {
@@ -209,19 +225,22 @@ export default function AssessmentPage() {
 
   const handleGoOverview = async () => {
     setSavingExit(true);
-    setLoadError(null);
+    setActionError(null);
+    setShowForceSignOut(false);
     try {
-      await flushAllDiagrams();
-      const res = await flushAll();
-      if (!res.ok) {
-        setLoadError('Could not save all answers before leaving the workspace. Please fix any save error or check your connection and try again.');
-        return;
+      if (canEdit) {
+        await flushAllDiagrams();
+        const res = await flushAll();
+        if (!res.ok) {
+          setActionError('Could not save all answers before leaving the workspace. Please fix any save error or check your connection and try again.');
+          return;
+        }
+        await pause();
       }
-      await pause();
       await refreshCandidate();
       navigate('/');
     } catch (e) {
-      setLoadError(await errorMessage(e));
+      setActionError(await errorMessage(e));
     } finally {
       setSavingExit(false);
     }
@@ -229,32 +248,38 @@ export default function AssessmentPage() {
 
   const handleSaveAndExit = async () => {
     setSavingExit(true);
-    setLoadError(null);
+    setActionError(null);
+    setShowForceSignOut(false);
     try {
-      await flushAllDiagrams();
-      const res = await flushAll();
-      if (!res.ok) {
-        setLoadError('Could not save all answers before signing out. Please resolve the save error or check your connection and try again.');
-        return;
+      if (canEdit) {
+        await flushAllDiagrams();
+        const res = await flushAll();
+        if (!res.ok) {
+          setActionError('Could not save all answers before signing out. Please resolve the save error or check your connection and try again.');
+          setShowForceSignOut(true);
+          return;
+        }
+        await pause();
       }
-      await pause();
       await signOut();
     } catch (e) {
-      setLoadError(await errorMessage(e));
+      setActionError(await errorMessage(e));
+      setShowForceSignOut(true);
     } finally {
       setSavingExit(false);
     }
   };
 
   const handleSubmit = async () => {
-    if (hasPermanentError || submitting) return;
+    if (hasPermanentError || submitting || !canEdit) return;
     setSubmitting(true);
-    setLoadError(null);
+    setActionError(null);
+    setShowForceSignOut(false);
     try {
       await flushAllDiagrams();
       const res = await flushAll();
       if (!res.ok) {
-        setLoadError(
+        setActionError(
           res.hasPermanentError
             ? 'Submission blocked: one or more answers exceed the size limit or failed validation. Please fix the highlighted issue and try again.'
             : 'Submission blocked: could not save all answers to the server. Please check your connection and try again.',
@@ -265,7 +290,7 @@ export default function AssessmentPage() {
       const { error } = await supabase.rpc('submit_assessment');
       if (error) {
         const rawMsg = await errorMessage(error);
-        setLoadError(describeCandidateRpcError(rawMsg));
+        setActionError(describeCandidateRpcError(rawMsg));
         setSubmitModalOpen(false);
         if (/ASSESSMENT_UNAVAILABLE/i.test(rawMsg)) {
           setAssessmentUnavailable(true);
@@ -279,7 +304,7 @@ export default function AssessmentPage() {
       navigate('/submitted', { replace: true });
     } catch (e) {
       const rawMsg = await errorMessage(e);
-      setLoadError(describeCandidateRpcError(rawMsg));
+      setActionError(describeCandidateRpcError(rawMsg));
       setSubmitModalOpen(false);
     } finally {
       setSubmitting(false);
@@ -320,7 +345,33 @@ export default function AssessmentPage() {
     );
   }
 
-  if (assessmentUnavailable && !loadError) {
+  if (loadError && questions.length === 0) {
+    return (
+      <div className="min-h-screen">
+        <CandidateHeader
+          right={
+            <Button variant="secondary" size="sm" className="h-8 whitespace-nowrap" onClick={() => void signOut()}>
+              Sign out
+            </Button>
+          }
+        />
+        <main className="mx-auto max-w-xl px-4 py-16">
+          <div className="rounded-xl border border-rose-200 bg-surface p-8 text-center shadow-sm">
+            <h1 className="text-xl font-bold text-slate-800">Could not load your assessment</h1>
+            <p className="mt-2 text-sm text-slate-600">{loadError}</p>
+            <div className="mt-6 flex justify-center gap-2">
+              <Button onClick={() => setLoadNonce((n) => n + 1)}>Retry</Button>
+              <Button variant="secondary" onClick={() => void signOut()}>
+                Sign out
+              </Button>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (assessmentUnavailable) {
     return (
       <div className="min-h-screen">
         <CandidateHeader
@@ -352,7 +403,7 @@ export default function AssessmentPage() {
   }
 
   const deadlineChipTone =
-    remainingMs !== null && remainingMs <= CRITICAL_WINDOW_MS
+    serverExpired || (remainingMs !== null && remainingMs <= CRITICAL_WINDOW_MS)
       ? 'border-rose-300 bg-rose-50 text-rose-800 dark:text-rose-300'
       : remainingMs !== null && remainingMs <= WARN_WINDOW_MS
         ? 'border-amber-300 bg-amber-50 text-amber-900 dark:text-amber-300'
@@ -369,7 +420,7 @@ export default function AssessmentPage() {
                 className={`inline-flex h-8 items-center whitespace-nowrap rounded-lg border px-2.5 font-mono text-xs font-medium ${deadlineChipTone}`}
                 title={`Access closes at ${formatDateTimeSgt(candidate.access_expires_at)}`}
               >
-                {remainingMs > 0 ? `Closes in ${formatRemainingWindow(remainingMs)}` : 'Access closed'}
+                {!serverExpired && remainingMs > 0 ? `Closes in ${formatRemainingWindow(remainingMs)}` : 'Access closed'}
               </span>
             )}
             <span className="hidden h-8 items-center whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 font-mono text-xs text-slate-700 sm:inline-flex">
@@ -403,7 +454,7 @@ export default function AssessmentPage() {
               size="sm"
               className="h-8 whitespace-nowrap"
               onClick={() => setSubmitModalOpen(true)}
-              disabled={hasPermanentError || Boolean(loadError) || questions.length === 0 || savingExit || submitting}
+              disabled={!canEdit || hasPermanentError || questions.length === 0 || savingExit || submitting}
             >
               Review &amp; submit
             </Button>
@@ -475,14 +526,50 @@ export default function AssessmentPage() {
 
         {/* Main question editor */}
         <main className="space-y-4">
-          {remainingMs !== null && remainingMs > 0 && remainingMs <= WARN_WINDOW_MS && candidate && (
+          {serverExpired && (
+            <Alert tone="rose">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Your assessment access window has expired on the server. Editing and submission are now closed;
+                  previously saved answers remain recorded.
+                </span>
+                <Button variant="secondary" size="sm" onClick={() => void signOut()}>
+                  Sign out
+                </Button>
+              </div>
+            </Alert>
+          )}
+          {!serverExpired && remainingMs !== null && remainingMs > 0 && remainingMs <= WARN_WINDOW_MS && candidate && (
             <Alert tone={remainingMs <= CRITICAL_WINDOW_MS ? 'rose' : 'amber'}>
               Your access window closes in <strong>{formatRemainingWindow(remainingMs)}</strong> (
               {formatDateTimeSgt(candidate.access_expires_at)}). Please review and submit your assessment before access
               expires.
             </Alert>
           )}
-          {loadError && <Alert tone="rose">{loadError}</Alert>}
+          {actionError && (
+            <Alert tone="rose">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>{actionError}</span>
+                <div className="flex items-center gap-2">
+                  {showForceSignOut && (
+                    <Button variant="danger" size="sm" onClick={() => void signOut()}>
+                      Sign out without saving
+                    </Button>
+                  )}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setActionError(null);
+                      setShowForceSignOut(false);
+                    }}
+                  >
+                    Dismiss
+                  </Button>
+                </div>
+              </div>
+            </Alert>
+          )}
           {saveError && <Alert tone={hasPermanentError ? 'rose' : 'amber'}>{saveError}</Alert>}
           {recoveredCount > 0 && (
             <Alert tone="sky">
@@ -621,7 +708,7 @@ export default function AssessmentPage() {
                 ) : (
                   <Button
                     onClick={() => setSubmitModalOpen(true)}
-                    disabled={hasPermanentError || Boolean(loadError) || questions.length === 0 || savingExit || submitting}
+                    disabled={!canEdit || hasPermanentError || questions.length === 0 || savingExit || submitting}
                   >
                     Review &amp; submit →
                   </Button>

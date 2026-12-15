@@ -576,4 +576,105 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
       vi.useRealTimers();
     }
   });
+
+  it('blocks ReDoS bypasses (nested alternation, overlapping broad quantifiers, named backrefs, control chars) and prototype sections', () => {
+    expect(checkRegexSafety('((a|a))+$')).not.toBeNull();
+    expect(checkRegexSafety('(?:(?:a|aa))+$')).not.toBeNull();
+    expect(checkRegexSafety('[\\s\\S]+[\\s\\S]+[\\s\\S]+!$')).not.toBeNull();
+    expect(checkRegexSafety('\\w+\\w+\\w+\\w+!$')).not.toBeNull();
+    expect(checkRegexSafety('(?<x>a+)\\k<x>\\k<x>!$')).not.toBeNull();
+    expect(checkRegexSafety('\x08user_id\x08')).not.toBeNull();
+    // Legitimate Healthy 365 rubric regexes still pass
+    expect(checkRegexSafety('220\\s*-\\s*.*age')).toBeNull();
+    expect(checkRegexSafety('age\\s+is\\s+null|age\\s*<|age\\s*>|between')).toBeNull();
+    expect(checkRegexSafety('(\\+08:00)?')).toBeNull();
+
+    const protoCheck = validateQuestion(
+      {
+        id: 'A1',
+        section: 'constructor',
+        title: 'Test',
+        answer_type: 'rich_text',
+        max_score: 10,
+        prompt_md: 'Prompt',
+        model_answer_md: 'Healthy 365 MVPA answer',
+        rubric: [{ id: 'A1-1', label: 'MVPA', points: 10, patterns: ['mvpa'], match: 'any', source: 'text' }],
+      },
+      { A: 'Section A' },
+    );
+    expect(protoCheck.errors.some((e) => e.includes('unknown section'))).toBe(true);
+  });
+
+  it('survives malformed LLM shapes in normalizeGeneratedPayload and preserves domain anomalies when spec has only unrecognized/users anomalies', () => {
+    const normalized = normalizeGeneratedPayload(
+      {
+        assessment_info: { title: 'Test', intro_md: 'Intro' },
+        sections: { A: 'Sec A' },
+        questions: [null, { id: 'a1', section: 'a', rubric: [null, { id: 123, label: 'L', points: 10, patterns: ['x'] }] }] as never,
+        dataset_spec: {
+          user_count: 150.7,
+          days: 14.3,
+          start_date: '2026-10-01',
+          modules: 'steps_nsc' as never,
+          anomalies: [null, { table: 'users', code: 'invalid_or_missing_age', rate: 0.05 }] as never,
+        },
+      },
+      ['steps_nsc'],
+    );
+    expect(normalized.questions).toHaveLength(1);
+    expect(normalized.questions[0].rubric[0].id).toBe('A1-1');
+    expect(normalized.dataset_spec.user_count).toBe(151);
+    expect(normalized.dataset_spec.days).toBe(14);
+    expect(normalized.dataset_spec.modules).toEqual(['steps_nsc']);
+
+    // Users-only or hallucinated anomalies must NOT silently zero out domain-table anomalies
+    const syn = synthesizeHealthy365Dataset(normalized.dataset_spec, 42, 'Test');
+    expect(syn.anomalyManifest.some((a) => a.table === 'daily_steps')).toBe(true);
+  });
+
+  it('extracts JSON cleanly around preamble/postamble braces and falls back on Gemini response-body read timeout', async () => {
+    const raw = 'Note: join on {user_id}.\n{"assessment_info":{"title":"OK"},"questions":[]}\nDone {ok}.';
+    expect(extractJsonObject(raw)).toEqual({ assessment_info: { title: 'OK' }, questions: [] });
+
+    // Gemini primary returns HTTP 200 but stalls while reading body -> falls back to gemini-3.8-flash
+    const urls: string[] = [];
+    const flakyStreamFetch = (async (url: string | URL | Request) => {
+      const s = String(url);
+      urls.push(s);
+      if (s.includes('gemini-3.6-flash')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new TypeError('network stream aborted');
+          },
+          text: async () => '',
+        } as unknown as Response;
+      }
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"recovered":true}' }] } }] }),
+      );
+    }) as typeof fetch;
+
+    const res = await callLlmJson(
+      { provider: 'gemini', apiKey: 'k', deadlineMs: Date.now() + 90_000 },
+      'sys',
+      'usr',
+      flakyStreamFetch,
+    );
+    expect(urls).toHaveLength(2);
+    expect(res.model).toBe('gemini-3.8-flash');
+    expect(extractJsonObject(res.rawText)).toEqual({ recovered: true });
+  });
+
+  it('rejects Windows drive-letter Zip Slip paths, control chars, and case-insensitive duplicates in buildZip', async () => {
+    await expect(buildZip([{ filename: 'C:/Windows/evil.txt', content: 'x' }])).rejects.toThrow(/Unsafe ZIP entry/);
+    await expect(buildZip([{ filename: 'bad\nname.csv', content: 'x' }])).rejects.toThrow(/Unsafe ZIP entry/);
+    await expect(
+      buildZip([
+        { filename: 'users.csv', content: 'a' },
+        { filename: 'USERS.CSV', content: 'b' },
+      ]),
+    ).rejects.toThrow(/Duplicate ZIP entry/);
+  });
 });

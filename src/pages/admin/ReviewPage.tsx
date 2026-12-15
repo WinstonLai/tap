@@ -43,12 +43,35 @@ export default function ReviewPage() {
   const [error, setError] = useState<string | null>(null);
   const [savingQ, setSavingQ] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [includeRubric, setIncludeRubric] = useState(true);
   const [includeModelAnswers, setIncludeModelAnswers] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [viewingDiagramQId, setViewingDiagramQId] = useState<string | null>(null);
   const [closeOutOpen, setCloseOutOpen] = useState(false);
+  const [closeOutError, setCloseOutError] = useState<string | null>(null);
   const [closingOut, setClosingOut] = useState(false);
+
+  const renderDiagramsAsync = async (
+    qList: Question[],
+    ansMap: Record<string, Answer>,
+    isActive: () => boolean,
+  ) => {
+    const diagEntries: Record<string, string | null> = {};
+    for (const q of qList) {
+      if (q.answer_type !== 'diagram_plus_text') continue;
+      const scene = ansMap[q.id]?.diagram_scene;
+      if (hasDiagramContent(scene)) {
+        try {
+          diagEntries[q.id] = await renderSceneToPng(scene);
+        } catch {
+          diagEntries[q.id] = null;
+        }
+        if (!isActive()) return;
+      }
+    }
+    if (isActive()) setRenderedDiagrams(diagEntries);
+  };
 
   useEffect(() => {
     if (!candidateId) return;
@@ -112,20 +135,11 @@ export default function ReviewPage() {
         setAnswers(ansMap);
         setKeys(keyMap);
         setMarks(markMap);
+        setLoading(false);
 
-        // Safely re-render diagrams from diagram_scene (never trusting candidate diagram_png)
-        const diagEntries: Record<string, string | null> = {};
-        for (const q of qList) {
-          const scene = ansMap[q.id]?.diagram_scene;
-          if (hasDiagramContent(scene)) {
-            try {
-              diagEntries[q.id] = await renderSceneToPng(scene);
-            } catch {
-              diagEntries[q.id] = null;
-            }
-          }
-        }
-        if (active) setRenderedDiagrams(diagEntries);
+        // Safely re-render diagrams asynchronously from diagram_scene (never blocking page load
+        // and only for diagram_plus_text questions)
+        void renderDiagramsAsync(qList, ansMap, () => active);
       } catch (e) {
         if (active) setError(await errorMessage(e));
       } finally {
@@ -138,6 +152,14 @@ export default function ReviewPage() {
   }, [candidateId]);
 
   const totals = useMemo(() => sectionTotals(questions, marks), [questions, marks]);
+
+  const renderedHtmlByQid = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const q of questions) {
+      out[q.id] = renderAnswerHtml(answers[q.id]?.rich_text_json);
+    }
+    return out;
+  }, [questions, answers]);
 
   // Warm the interactive diagram viewer chunk in the background when any answer includes a diagram.
   useEffect(() => {
@@ -186,6 +208,7 @@ export default function ReviewPage() {
       setAnswers(freshAnswers);
       setKeys(freshKeys);
       setMarks(next);
+      void renderDiagramsAsync(questions, freshAnswers, () => true);
     } catch (e) {
       setError(await errorMessage(e));
     }
@@ -241,23 +264,41 @@ export default function ReviewPage() {
   const handleCloseOut = async () => {
     if (!candidate) return;
     setClosingOut(true);
+    setCloseOutError(null);
     setError(null);
     try {
       const { data, error: rpcErr } = await supabase.rpc('admin_close_submission', {
         p_candidate_id: candidate.id,
       });
       if (rpcErr || !data) {
-        setError(await errorMessage(rpcErr ?? 'Failed to close out candidate submission'));
+        setCloseOutError(await errorMessage(rpcErr ?? 'Failed to close out candidate submission'));
         return;
       }
       const updated = data as Candidate;
+      // Reflect committed submitted status immediately even if subsequent auto-score persistence fails
+      setCandidate(updated);
+
+      // Re-fetch fresh answers, answer_key, and persisted DB marks (NOT preview-only React state)
+      // so computeAutoMarks accurately persists all missing auto-scores to Postgres.
+      const [ansRes, kRes, mRes] = await Promise.all([
+        supabase.from('answers').select('*').eq('candidate_id', updated.id),
+        supabase.from('answer_key').select('*').eq('assessment_id', updated.assessment_id),
+        supabase.from('marks').select('*').eq('candidate_id', updated.id),
+      ]);
+      if (ansRes.error || kRes.error || mRes.error) {
+        throw ansRes.error ?? kRes.error ?? mRes.error;
+      }
+      const freshAnswers = Object.fromEntries(((ansRes.data ?? []) as Answer[]).map((a) => [a.question_id, a]));
+      const freshKeys = Object.fromEntries(((kRes.data ?? []) as AnswerKey[]).map((k) => [k.question_id, k]));
+      const persistedMarks = Object.fromEntries(((mRes.data ?? []) as Mark[]).map((m) => [m.question_id, m]));
+
       const { changed, marks: computed } = computeAutoMarks(
         updated.id,
         updated.assessment_id,
         questions,
-        keys,
-        answers,
-        marks,
+        freshKeys,
+        freshAnswers,
+        persistedMarks,
       );
       if (changed.length) {
         const { error: upErr } = await supabase
@@ -265,11 +306,13 @@ export default function ReviewPage() {
           .upsert(changed, { onConflict: 'candidate_id,question_id' });
         if (upErr) throw upErr;
       }
-      setCandidate(updated);
+      setAnswers(freshAnswers);
+      setKeys(freshKeys);
       setMarks(computed);
+      void renderDiagramsAsync(questions, freshAnswers, () => true);
       setCloseOutOpen(false);
     } catch (e) {
-      setError(await errorMessage(e));
+      setCloseOutError(await errorMessage(e));
     } finally {
       setClosingOut(false);
     }
@@ -278,6 +321,7 @@ export default function ReviewPage() {
   const handleExportWord = async () => {
     if (!candidate || !assessment) return;
     setExporting(true);
+    setExportError(null);
     setError(null);
     try {
       const blob = await buildCandidateReportBlob(assessment, candidate, questions, answers, marks, keys, {
@@ -289,7 +333,7 @@ export default function ReviewPage() {
       saveAs(blob, `Healthy365_Review_${safeName}.docx`);
       setExportOpen(false);
     } catch (e) {
-      setError(await errorMessage(e));
+      setExportError(await errorMessage(e));
     } finally {
       setExporting(false);
     }
@@ -331,7 +375,13 @@ export default function ReviewPage() {
                         ? 'This candidate’s access window expired before they clicked Submit. Auto-scores shown below are preview-only until you close out their submission.'
                         : 'This candidate is still in progress. Auto-scores shown below are preview-only until submitted.'}
                     </span>
-                    <Button size="sm" onClick={() => setCloseOutOpen(true)}>
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setCloseOutError(null);
+                        setCloseOutOpen(true);
+                      }}
+                    >
                       Close out &amp; submit
                     </Button>
                   </div>
@@ -369,7 +419,13 @@ export default function ReviewPage() {
                   <Button variant="secondary" size="sm" onClick={handleRecalculate}>
                     Recalculate auto-scores
                   </Button>
-                  <Button size="sm" onClick={() => setExportOpen(true)}>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setExportError(null);
+                      setExportOpen(true);
+                    }}
+                  >
                     Export to Word
                   </Button>
                 </div>
@@ -382,9 +438,9 @@ export default function ReviewPage() {
                 const key = keys[q.id];
                 const mark = marks[q.id];
                 const eff = effectiveScore(mark);
-                const renderedHtml = renderAnswerHtml(ans?.rich_text_json);
+                const renderedHtml = renderedHtmlByQid[q.id] ?? '';
                 const diagImg = renderedDiagrams[q.id];
-                const hasDiagram = hasDiagramContent(ans?.diagram_scene);
+                const hasDiagram = q.answer_type === 'diagram_plus_text' && hasDiagramContent(ans?.diagram_scene);
 
                 return (
                   <section key={q.id} className="rounded-xl border border-slate-200 bg-surface p-6 shadow-sm">
@@ -569,11 +625,24 @@ export default function ReviewPage() {
         confirmLabel="Close out & submit"
         busy={closingOut}
         onConfirm={() => void handleCloseOut()}
-        onCancel={() => setCloseOutOpen(false)}
-      />
+        onCancel={() => {
+          setCloseOutError(null);
+          setCloseOutOpen(false);
+        }}
+      >
+        {closeOutError && <Alert tone="rose">{closeOutError}</Alert>}
+      </ConfirmModal>
 
-      <Modal open={exportOpen} title="Export Candidate Word Report" onClose={() => setExportOpen(false)}>
+      <Modal
+        open={exportOpen}
+        title="Export Candidate Word Report"
+        onClose={() => {
+          setExportError(null);
+          setExportOpen(false);
+        }}
+      >
         <div className="space-y-3 text-sm">
+          {exportError && <Alert tone="rose">{exportError}</Alert>}
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={includeRubric} onChange={(e) => setIncludeRubric(e.target.checked)} />
             Include keyword rubric check results

@@ -81,11 +81,24 @@ function padN(n: number, len: number): string {
   return String(n).padStart(len, '0');
 }
 
+const KNOWN_DOMAIN_ANOMALIES = new Set<string>(
+  Object.values(HEALTHY365_MODULES).flatMap((m) => m.anomalyTypes.map((a) => `${a.table}:${a.code}`)),
+);
+
 function anomalyRate(anomalies: AnomalySpec[], table: string, code: string, fallback = 0.03): number {
-  const found = anomalies.find((a) => a.table === table && a.code === code);
+  const found = anomalies.find((a) => a && typeof a === 'object' && a.table === table && a.code === code);
   if (found) return Math.min(0.15, Math.max(0.005, Number(found.rate) || fallback));
-  // If no explicit anomalies list was given, inject mild defaults so the dataset always has realistic quirks
-  return anomalies.length === 0 ? fallback : 0;
+  // Only suppress defaults when the spec explicitly requested at least one recognized non-`users` domain anomaly
+  // (or at least one recognized anomaly for this specific table). Prevents hallucinated or `users`-only codes from
+  // silently zeroing out all activity/wellness anomalies.
+  const hasRecognizedDomainOverride = anomalies.some(
+    (a) =>
+      a &&
+      typeof a === 'object' &&
+      a.table !== 'users' &&
+      KNOWN_DOMAIN_ANOMALIES.has(`${a.table}:${a.code}`),
+  );
+  return hasRecognizedDomainOverride ? 0 : fallback;
 }
 
 function buildDataDictionary(modules: Healthy365ModuleId[], title: string): string {
@@ -126,8 +139,11 @@ export function synthesizeHealthy365Dataset(
   const userCount = Math.min(DATASET_USER_COUNT_MAX, Math.max(DATASET_USER_COUNT_MIN, Number(spec.user_count) || 200));
   const days = Math.min(DATASET_DAYS_MAX, Math.max(DATASET_DAYS_MIN, Number(spec.days) || 28));
   const startDate = typeof spec.start_date === 'string' && isValidIsoDate(spec.start_date) ? spec.start_date : '2026-10-01';
-  const anomalies = spec.anomalies ?? [];
-  const mods = new Set((spec.modules ?? []).filter(isHealthy365ModuleId));
+  const anomalies = Array.isArray(spec?.anomalies)
+    ? spec.anomalies.filter((a): a is AnomalySpec => Boolean(a && typeof a === 'object'))
+    : [];
+  const rawModules = Array.isArray(spec?.modules) ? spec.modules.filter(isHealthy365ModuleId) : [];
+  const mods = new Set(rawModules);
 
   const files: SynthesizedFile[] = [];
   const manifest: AnomalyGroundTruth[] = [];
@@ -658,7 +674,7 @@ export function synthesizeHealthy365Dataset(
   }
 
   // Candidate-safe Data Dictionary (NEVER includes anomalyManifest!)
-  const dictMd = buildDataDictionary(spec.modules, assessmentTitle);
+  const dictMd = buildDataDictionary(rawModules, assessmentTitle);
   files.push({
     filename: 'DATA_DICTIONARY.md',
     content: dictMd,

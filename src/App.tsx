@@ -35,7 +35,12 @@ export function RequireAdmin({ children }: { children: ReactNode }) {
       <FullPageMessage
         title="Could not verify your account"
         body={error || 'Network error while checking permissions.'}
-        action={<Button onClick={() => void refreshRole()}>Retry</Button>}
+        action={
+          <>
+            <Button onClick={() => void refreshRole()}>Retry</Button>
+            <Button variant="secondary" onClick={() => void signOut()}>Sign out</Button>
+          </>
+        }
       />
     );
   }
@@ -118,10 +123,18 @@ export function RequireCandidate({
         if (verifyKey.startsWith('start:')) {
           const { data, error: rpcErr } = await supabase.rpc('seconds_until_start');
           if (!active) return;
-          if (!rpcErr && data !== null && data !== undefined && Number(data) > 0) {
+          if (rpcErr || data === null || data === undefined) {
+            setServerGate({
+              key: verifyKey,
+              state: 'error',
+              message: rpcErr ? await errorMessage(rpcErr) : 'Could not verify the scheduled start time.',
+            });
+            return;
+          }
+          if (Number(data) > 0) {
             setServerGate({ key: verifyKey, state: 'scheduled' });
           } else {
-            if (!rpcErr && unlockKey) setServerUnlockedKey(unlockKey);
+            if (unlockKey) setServerUnlockedKey(unlockKey);
             setServerGate({ key: verifyKey, state: 'open' });
           }
           return;
@@ -154,11 +167,7 @@ export function RequireCandidate({
         setServerGate({ key: verifyKey, state: 'expired' });
       } catch (e) {
         if (!active) return;
-        if (verifyKey.startsWith('exp:')) {
-          setServerGate({ key: verifyKey, state: 'error', message: await errorMessage(e) });
-        } else {
-          setServerGate({ key: verifyKey, state: 'open' });
-        }
+        setServerGate({ key: verifyKey, state: 'error', message: await errorMessage(e) });
       }
     })();
 
@@ -169,7 +178,13 @@ export function RequireCandidate({
 
   const handleScheduledUnlocked = useCallback(() => {
     if (unlockKey) setServerUnlockedKey(unlockKey);
-    if (verifyKey) setServerGate({ key: verifyKey, state: 'open' });
+    if (verifyKey?.startsWith('exp:')) {
+      // Re-verify against the server rather than bypassing expiry if the window already elapsed
+      setServerGate(null);
+      setRetryNonce((n) => n + 1);
+    } else if (verifyKey) {
+      setServerGate({ key: verifyKey, state: 'open' });
+    }
     void refreshCandidate();
   }, [refreshCandidate, unlockKey, verifyKey]);
 
@@ -179,7 +194,12 @@ export function RequireCandidate({
       <FullPageMessage
         title="Could not load your assessment"
         body={error || 'Network error while checking your account.'}
-        action={<Button onClick={() => void refreshRole()}>Retry</Button>}
+        action={
+          <>
+            <Button onClick={() => void refreshRole()}>Retry</Button>
+            <Button variant="secondary" onClick={() => void signOut()}>Sign out</Button>
+          </>
+        }
       />
     );
   }
@@ -243,6 +263,20 @@ export function RequireCandidate({
     if (!serverGate || serverGate.key !== verifyKey) {
       return <div className="p-8"><Spinner label="Checking scheduled start time…" /></div>;
     }
+    if (serverGate.state === 'error') {
+      return (
+        <FullPageMessage
+          title="Could not verify your scheduled start time"
+          body={serverGate.message || 'Network error while checking the server clock.'}
+          action={
+            <>
+              <Button onClick={() => setRetryNonce((n) => n + 1)}>Retry</Button>
+              <Button variant="secondary" onClick={() => void signOut()}>Sign out</Button>
+            </>
+          }
+        />
+      );
+    }
     if (serverGate.state === 'scheduled') {
       return <ScheduledGate onUnlocked={handleScheduledUnlocked} />;
     }
@@ -258,7 +292,10 @@ function LoginRoute() {
     return (
       <div className="mx-auto max-w-md p-8 space-y-3">
         <Alert tone="rose">{error || 'Could not reach Supabase.'}</Alert>
-        <Button onClick={() => void refreshRole()}>Retry</Button>
+        <div className="flex gap-2">
+          <Button onClick={() => void refreshRole()}>Retry</Button>
+          <Button variant="secondary" onClick={() => void signOut()}>Sign out</Button>
+        </div>
       </div>
     );
   }

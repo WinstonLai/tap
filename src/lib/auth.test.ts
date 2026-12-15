@@ -185,4 +185,36 @@ describe('AuthProvider role resolution', () => {
       h.unmount();
     }
   });
+
+  it('purges cached pending answers and clears auth state on signOut even if supabase.auth.signOut rejects', async () => {
+    window.localStorage.setItem('h365_pending_cand-1_a1__A1:main', JSON.stringify({ patch: { code: 'SECRET' } }));
+    window.localStorage.setItem('theme', 'dark');
+    getSessionMock.mockResolvedValue({ data: { session: makeSession('admin-1') }, error: null });
+    fromMock.mockImplementation((table: string) => {
+      if (table === 'admins') return makeTableQuery({ data: { user_id: 'admin-1' }, error: null });
+      return makeTableQuery({ data: null, error: null });
+    });
+    signOutMock.mockRejectedValueOnce(new Error('network error'));
+
+    const h = mountAuth();
+    try {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(h.auth.role).toBe('admin');
+
+      await act(async () => {
+        await expect(h.auth.signOut()).rejects.toThrow('network error');
+      });
+
+      expect(h.auth.role).toBe('none');
+      expect(h.auth.session).toBeNull();
+      expect(window.localStorage.getItem('h365_pending_cand-1_a1__A1:main')).toBeNull();
+      expect(window.localStorage.getItem('theme')).toBe('dark');
+    } finally {
+      window.localStorage.clear();
+      h.unmount();
+    }
+  });
 });

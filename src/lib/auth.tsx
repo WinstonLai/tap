@@ -1,7 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { errorMessage, supabase } from './supabase';
+import { safeStorage } from './safeStorage';
 import type { Candidate } from './types';
+
+export const PENDING_AUTOSAVE_PREFIX = 'h365_pending_';
 
 export type Role = 'loading' | 'admin' | 'candidate' | 'none' | 'error';
 
@@ -29,7 +32,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const roleRef = useRef<Role>('loading');
   const resolvedUserIdRef = useRef<string | null>(null);
   const candidateRef = useRef<Candidate | null>(null);
+  const sessionUserIdRef = useRef<string | null>(null);
   const resolveSeqRef = useRef(0);
+  const candidateFetchSeqRef = useRef(0);
 
   const setCandidateState = useCallback((next: Candidate | null) => {
     candidateRef.current = next;
@@ -47,12 +52,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const seq = ++resolveSeqRef.current;
       setError(null);
       if (!sess?.user) {
+        sessionUserIdRef.current = null;
+        candidateFetchSeqRef.current += 1;
         updateRole('none', null);
-        setCandidate(null);
+        setCandidateState(null);
         return;
       }
 
       const uid = sess.user.id;
+      sessionUserIdRef.current = uid;
       const alreadyResolvedSameUser =
         !options?.force &&
         resolvedUserIdRef.current === uid &&
@@ -71,7 +79,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (aErr || cErr) {
           setError(await errorMessage(aErr ?? cErr));
           updateRole('error', null);
-          setCandidate(null);
+          setCandidateState(null);
           return;
         }
         if (adminRow) {
@@ -106,6 +114,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setCandidateState(null);
           return;
         }
+        sessionUserIdRef.current = data.session?.user?.id ?? null;
         setSession(data.session);
         void resolveRole(data.session);
       })
@@ -116,6 +125,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setCandidateState(null);
       });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      sessionUserIdRef.current = nextSession?.user?.id ?? null;
       setSession(nextSession);
       void resolveRole(nextSession);
     });
@@ -126,19 +136,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [resolveRole, setCandidateState, updateRole]);
 
   const refreshRole = useCallback(async () => {
-    const { data } = await supabase.auth.getSession();
-    setSession(data.session);
-    await resolveRole(data.session, { force: true });
-  }, [resolveRole]);
+    try {
+      const { data, error: sessErr } = await supabase.auth.getSession();
+      if (sessErr) {
+        setError(await errorMessage(sessErr));
+        updateRole('error', null);
+        setCandidateState(null);
+        return;
+      }
+      sessionUserIdRef.current = data.session?.user?.id ?? null;
+      setSession(data.session);
+      await resolveRole(data.session, { force: true });
+    } catch (e) {
+      setError(await errorMessage(e));
+      updateRole('error', null);
+      setCandidateState(null);
+    }
+  }, [resolveRole, setCandidateState, updateRole]);
 
   const refreshCandidate = useCallback(async (): Promise<Candidate | null> => {
-    if (!session?.user) return null;
+    const uid = sessionUserIdRef.current;
+    if (!uid) return null;
+    const seq = ++candidateFetchSeqRef.current;
     try {
       const { data, error: fetchErr } = await supabase
         .from('candidates')
         .select('*')
-        .eq('id', session.user.id)
+        .eq('id', uid)
         .maybeSingle();
+      if (seq !== candidateFetchSeqRef.current || sessionUserIdRef.current !== uid) {
+        return candidateRef.current;
+      }
       if (fetchErr) {
         // Keep existing candidate state on transient network failure to avoid / <-> /login redirect loops
         return candidateRef.current;
@@ -152,13 +180,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       return candidateRef.current;
     }
-  }, [session?.user, setCandidateState, updateRole]);
+  }, [setCandidateState, updateRole]);
 
   const signOut = useCallback(async () => {
-    await supabase.auth.signOut();
-    setSession(null);
-    updateRole('none', null);
-    setCandidateState(null);
+    // Invalidate any in-flight role/candidate lookups immediately and clear shared-browser cached answers
+    resolveSeqRef.current += 1;
+    candidateFetchSeqRef.current += 1;
+    sessionUserIdRef.current = null;
+    try {
+      await supabase.auth.signOut();
+    } finally {
+      safeStorage.removeByPrefix(PENDING_AUTOSAVE_PREFIX);
+      setSession(null);
+      updateRole('none', null);
+      setCandidateState(null);
+    }
   }, [setCandidateState, updateRole]);
 
   return (

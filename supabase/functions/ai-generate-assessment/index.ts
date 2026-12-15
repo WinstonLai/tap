@@ -35,6 +35,8 @@ const ALLOWED_ORIGIN_ENV = Deno.env.get('ALLOWED_ORIGIN');
 warnIfCorsWildcard('ai-generate-assessment', ALLOWED_ORIGIN_ENV);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MODEL_NAME_RE = /^[A-Za-z0-9._:/-]{1,120}$/;
+const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,120}$/;
 const DATA_BUCKET = 'assessment-data';
 // Overall LLM budget kept inside Supabase's 150s wall-clock limit so Stage 3 (ZIP + DB) finishes cleanly.
 const GENERATE_VARIATION_LLM_BUDGET_MS = 120_000;
@@ -81,12 +83,15 @@ function resolveDatasetSpec(rawSpec: unknown, fallbackModules: Healthy365ModuleI
     : fallbackModules.length
       ? fallbackModules
       : (['heart_rate_mvpa', 'steps_nsc'] as Healthy365ModuleId[]);
+  const rawAnomalies = Array.isArray(rec.anomalies)
+    ? rec.anomalies.filter((a) => Boolean(a && typeof a === 'object' && !Array.isArray(a)))
+    : [];
   return {
     user_count: Number.isFinite(Number(rec.user_count)) ? Number(rec.user_count) : 250,
     days: Number.isFinite(Number(rec.days)) ? Number(rec.days) : 28,
     start_date: typeof rec.start_date === 'string' && rec.start_date ? rec.start_date : '2026-10-01',
     modules,
-    anomalies: Array.isArray(rec.anomalies) ? (rec.anomalies as DatasetSpec['anomalies']) : [],
+    anomalies: rawAnomalies as DatasetSpec['anomalies'],
   };
 }
 
@@ -127,13 +132,15 @@ Deno.serve(async (req) => {
 
   const authHeader = req.headers.get('Authorization') ?? '';
   const userClient = createClient(url, anonKey, { global: { headers: { Authorization: authHeader } } });
-  const [{ data: userData, error: userErr }, { data: adminRows, error: adminErr }] = await Promise.all([
-    userClient.auth.getUser(),
-    userClient.from('admins').select('user_id').limit(1),
-  ]);
+  const { data: userData, error: userErr } = await userClient.auth.getUser();
   if (userErr || !userData.user) return json({ error: 'Not signed in' }, 401);
+  const { data: adminRow, error: adminErr } = await userClient
+    .from('admins')
+    .select('user_id')
+    .eq('user_id', userData.user.id)
+    .maybeSingle();
   if (adminErr) return json({ error: adminErr.message }, 500);
-  if (!adminRows?.length) return json({ error: 'Admin access required' }, 403);
+  if (!adminRow) return json({ error: 'Admin access required' }, 403);
 
   const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
 
@@ -178,6 +185,9 @@ Deno.serve(async (req) => {
 
         const resolved = resolveProvider(body.provider ? String(body.provider) : undefined);
         const model = body.model ? String(body.model).trim() : resolved.model;
+        if (!MODEL_NAME_RE.test(model)) {
+          return json({ error: 'Invalid model identifier format' }, 400);
+        }
         const startedAt = Date.now();
         const deadlineMs = startedAt + GENERATE_VARIATION_LLM_BUDGET_MS;
 
@@ -251,7 +261,8 @@ Deno.serve(async (req) => {
         console.log(`[ai-generate] stage3 zipBytes=${zipBytes.length} ms=${Date.now() - startedAt}`);
 
         const uniqueSuffix = `${seed}-${crypto.randomUUID().slice(0, 8)}`;
-        const slug = `${slugify(`${cycleName}-${variationTheme}`).slice(0, 42)}-${uniqueSuffix}`;
+        const slugBase = slugify(`${cycleName}-${variationTheme}`).slice(0, 42) || 'healthy365-variation';
+        const slug = `${slugBase}-${uniqueSuffix}`;
         const sampleDataPath = `variations/${slug}/sample_data.zip`;
 
         const { error: uploadErr } = await admin.storage
@@ -373,6 +384,9 @@ Deno.serve(async (req) => {
 
         const resolved = resolveProvider(body.provider ? String(body.provider) : undefined);
         const model = body.model ? String(body.model).trim() : resolved.model;
+        if (!MODEL_NAME_RE.test(model)) {
+          return json({ error: 'Invalid model identifier format' }, 400);
+        }
 
         const rawModules: string[] = Array.isArray(assessment.domain_modules) ? assessment.domain_modules.map(String) : [];
         const modules = [...new Set(rawModules.filter(isHealthy365ModuleId))];
@@ -518,24 +532,22 @@ Deno.serve(async (req) => {
 
         const synthesized = synthesizeHealthy365Dataset(datasetSpec, seed, assessment.title);
         const zipBytes = await buildZip(synthesized.files.map((f) => ({ filename: f.filename, content: f.content })));
-        // Always scope regenerated ZIPs to this draft assessment's own slug so cloned drafts never overwrite a parent's live ZIP.
-        const sampleDataPath = `variations/${assessment.slug}/sample_data.zip`;
-
-        const { data: sharedOwners, error: sharedErr } = await admin
-          .from('assessments')
-          .select('id')
-          .eq('sample_data_path', sampleDataPath)
-          .neq('id', assessmentId)
-          .limit(1);
-        if (sharedErr) return json({ error: sharedErr.message }, 500);
-        if (sharedOwners?.length) {
-          return json({ error: 'Target sample_data_path is already referenced by another assessment.' }, 409);
-        }
+        const safeSlug = SAFE_SLUG_RE.test(String(assessment.slug ?? ''))
+          ? String(assessment.slug)
+          : slugify(String(assessment.slug ?? assessment.id)) || assessment.id;
+        const previousPath = typeof assessment.sample_data_path === 'string' ? assessment.sample_data_path : null;
+        // Upload to a fresh versioned path first so a concurrent publish can never have its live ZIP overwritten.
+        const sampleDataPath = `variations/${safeSlug}/sample_data_${seed}_${crypto.randomUUID().slice(0, 8)}.zip`;
 
         const { error: upErr } = await admin.storage
           .from(DATA_BUCKET)
-          .upload(sampleDataPath, zipBytes, { contentType: 'application/zip', upsert: true });
+          .upload(sampleDataPath, zipBytes, { contentType: 'application/zip', upsert: false });
         if (upErr) return json({ error: upErr.message }, 500);
+
+        const cleanupNewUpload = async () => {
+          const { error: rmErr } = await admin.storage.from(DATA_BUCKET).remove([sampleDataPath]);
+          if (rmErr) console.warn(`[ai-generate] failed to clean up regenerated ZIP ${sampleDataPath}: ${rmErr.message}`);
+        };
 
         const { data: updatedRows, error: updErr } = await admin
           .from('assessments')
@@ -543,8 +555,12 @@ Deno.serve(async (req) => {
           .eq('id', assessmentId)
           .eq('status', 'draft')
           .select('id');
-        if (updErr) return json({ error: updErr.message }, 500);
+        if (updErr) {
+          await cleanupNewUpload();
+          return json({ error: updErr.message }, 500);
+        }
         if (!updatedRows?.length) {
+          await cleanupNewUpload();
           return json({ error: 'Assessment is no longer in draft status.' }, 409);
         }
 
@@ -561,6 +577,20 @@ Deno.serve(async (req) => {
           created_by: userData.user.id,
         });
         if (logErr) return json({ error: logErr.message }, 500);
+
+        // Best-effort cleanup of the previous unshared ZIP to conserve free-tier storage
+        if (previousPath && previousPath !== sampleDataPath) {
+          const { data: sharedPrev, error: sharedPrevErr } = await admin
+            .from('assessments')
+            .select('id')
+            .eq('sample_data_path', previousPath)
+            .neq('id', assessmentId)
+            .limit(1);
+          if (!sharedPrevErr && !sharedPrev?.length) {
+            const { error: rmPrevErr } = await admin.storage.from(DATA_BUCKET).remove([previousPath]);
+            if (rmPrevErr) console.warn(`[ai-generate] failed to remove old ZIP ${previousPath}: ${rmPrevErr.message}`);
+          }
+        }
 
         return json({ sampleDataFiles: synthesized.sampleDataManifest, anomalies: synthesized.anomalyManifest, seed });
       }

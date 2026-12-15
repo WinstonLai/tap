@@ -81,9 +81,18 @@ begin
     null;
   end;
 
-  -- Own-variation answer insert succeeds and stamps started_at / in_progress
-  insert into public.answers (candidate_id, assessment_id, question_id, rich_text_json)
-  values (v_cand1_id, v_assess1, 'A1', '{"type":"doc","content":[]}'::jsonb);
+  -- Own-variation answer insert succeeds, strips deprecated derived columns, and stamps started_at / in_progress
+  insert into public.answers (candidate_id, assessment_id, question_id, rich_text_json, rich_text_html, rich_text_plain)
+  values (v_cand1_id, v_assess1, 'A1', '{"type":"doc","content":[]}'::jsonb, '<p>spoof</p>', 'spoof');
+
+  select count(*) into v_cnt
+    from public.answers
+   where candidate_id = v_cand1_id
+     and question_id = 'A1'
+     and (rich_text_html is not null or rich_text_plain is not null or diagram_png is not null);
+  if v_cnt <> 0 then
+    raise exception 'FAIL: deprecated derived answer columns were not cleared by trigger';
+  end if;
 
   select * into v_cand from public.candidates where id = v_cand1_id;
   if v_cand.status <> 'in_progress' or v_cand.started_at is null then

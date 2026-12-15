@@ -29,13 +29,15 @@ Deno.serve(async (req) => {
 
   const authHeader = req.headers.get('Authorization') ?? '';
   const userClient = createClient(url, anonKey, { global: { headers: { Authorization: authHeader } } });
-  const [{ data: userData, error: userErr }, { data: adminRows, error: adminErr }] = await Promise.all([
-    userClient.auth.getUser(),
-    userClient.from('admins').select('user_id').limit(1),
-  ]);
+  const { data: userData, error: userErr } = await userClient.auth.getUser();
   if (userErr || !userData.user) return json({ error: 'Not signed in' }, 401);
+  const { data: adminRow, error: adminErr } = await userClient
+    .from('admins')
+    .select('user_id')
+    .eq('user_id', userData.user.id)
+    .maybeSingle();
   if (adminErr) return json({ error: adminErr.message }, 500);
-  if (!adminRows?.length) return json({ error: 'Admin access required' }, 403);
+  if (!adminRow) return json({ error: 'Admin access required' }, 403);
 
   const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
 

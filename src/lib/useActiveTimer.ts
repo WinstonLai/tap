@@ -30,6 +30,7 @@ export function useActiveTimer({
   const heartbeatOfflineRef = useRef<boolean>(false);
   const hasActiveHeartbeatRef = useRef<boolean>(false);
   const heartbeatInFlightRef = useRef<boolean>(false);
+  const pendingResumeRef = useRef<boolean>(false);
   const pauseSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
   const enabledRef = useRef<boolean>(enabled);
@@ -46,7 +47,7 @@ export function useActiveTimer({
       // Bank active time on SPA unmount (e.g. browser Back button) if a heartbeat session was active
       if (enabledRef.current && hasActiveHeartbeatRef.current && !isPausedRef.current) {
         isPausedRef.current = true;
-        void supabase.rpc('pause_timer');
+        Promise.resolve(supabase.rpc('pause_timer')).catch(() => undefined);
       }
     };
   }, []);
@@ -63,7 +64,9 @@ export function useActiveTimer({
     if (now - lastFailedAtRef.current < RETRY_COOLDOWN_MS) return;
 
     heartbeatInFlightRef.current = true;
+    pendingResumeRef.current = false;
     const seqAtStart = pauseSeqRef.current;
+    let shouldReHeartbeat = false;
     try {
       const { data, error } = await supabase.rpc('heartbeat');
       if (!mountedRef.current) return;
@@ -76,9 +79,14 @@ export function useActiveTimer({
         if (msg.includes('ASSESSMENT_UNAVAILABLE')) onAccessErrorRef.current?.('ASSESSMENT_UNAVAILABLE');
         return;
       }
-      // If pause() ran or the tab hid while heartbeat() was in flight, do not un-pause; re-issue pause_timer()
+      // If pause() ran or the tab hid while heartbeat() was in flight, check whether the user
+      // already returned to the tab before deciding whether to re-issue pause_timer() or resume.
       if (seqAtStart !== pauseSeqRef.current || document.visibilityState !== 'visible') {
-        void supabase.rpc('pause_timer');
+        if (pendingResumeRef.current && document.visibilityState === 'visible') {
+          shouldReHeartbeat = true;
+        } else {
+          Promise.resolve(supabase.rpc('pause_timer')).catch(() => undefined);
+        }
         return;
       }
       if (data) {
@@ -95,19 +103,31 @@ export function useActiveTimer({
       heartbeatOfflineRef.current = true;
     } finally {
       heartbeatInFlightRef.current = false;
+      if (shouldReHeartbeat && mountedRef.current && enabledRef.current) {
+        queueMicrotask(() => {
+          if (mountedRef.current && enabledRef.current) {
+            void sendHeartbeat();
+          }
+        });
+      }
     }
   }, [enabled]);
 
   const pause = useCallback(async () => {
     if (!enabled) return;
     pauseSeqRef.current += 1;
+    pendingResumeRef.current = false;
     isPausedRef.current = true;
     if (mountedRef.current) setIsPaused(true);
-    const { data } = await supabase.rpc('pause_timer');
-    if (data && mountedRef.current) {
-      const c = data as Candidate;
-      setActiveSeconds(c.active_seconds);
-      onUpdateRef.current?.(c);
+    try {
+      const { data } = await supabase.rpc('pause_timer');
+      if (data && mountedRef.current) {
+        const c = data as Candidate;
+        setActiveSeconds(c.active_seconds);
+        onUpdateRef.current?.(c);
+      }
+    } catch {
+      // Best-effort pause: never throw on network errors (e.g. offline Save & exit or tab close)
     }
   }, [enabled]);
 
@@ -132,7 +152,11 @@ export function useActiveTimer({
         void pause();
       } else {
         lastActivityRef.current = Date.now();
-        void sendHeartbeat();
+        if (heartbeatInFlightRef.current) {
+          pendingResumeRef.current = true;
+        } else {
+          void sendHeartbeat();
+        }
       }
     };
 

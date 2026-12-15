@@ -33,8 +33,20 @@ function renderMarks(text: string, marks?: unknown): string {
   return out;
 }
 
-function renderNode(node: JSONContent | null | undefined, depth = 0): string {
+const MAX_RENDER_NODES = 5_000;
+
+interface RenderBudget {
+  visited: number;
+  truncated: boolean;
+}
+
+function renderNode(node: JSONContent | null | undefined, budget: RenderBudget, depth = 0): string {
   if (!node || typeof node !== 'object' || depth > 40) return '';
+  if (budget.visited >= MAX_RENDER_NODES) {
+    budget.truncated = true;
+    return '';
+  }
+  budget.visited += 1;
   if (node.type === 'text') {
     return renderMarks(typeof node.text === 'string' ? node.text : '', node.marks as never);
   }
@@ -42,7 +54,7 @@ function renderNode(node: JSONContent | null | undefined, depth = 0): string {
   if (node.type === 'horizontalRule') return '<hr />';
 
   const children = Array.isArray(node.content)
-    ? node.content.map((c) => renderNode(c, depth + 1)).join('')
+    ? node.content.map((c) => renderNode(c, budget, depth + 1)).join('')
     : '';
 
   switch (node.type) {
@@ -68,7 +80,12 @@ function renderNode(node: JSONContent | null | undefined, depth = 0): string {
 /** Pure escaped HTML serializer for Tiptap JSON (used before DOMPurify sanitization). */
 export function renderAnswerNodesHtml(doc: JSONContent | null | undefined): string {
   if (!doc) return '';
-  return renderNode(doc);
+  const budget: RenderBudget = { visited: 0, truncated: false };
+  const html = renderNode(doc, budget, 0);
+  if (budget.truncated) {
+    return `${html}<p><em>… (additional content truncated for safe browser rendering)</em></p>`;
+  }
+  return html;
 }
 
 export function renderAnswerHtml(doc: JSONContent | null | undefined): string {

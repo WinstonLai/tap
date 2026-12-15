@@ -82,6 +82,14 @@ export function prepareViewerScene(scene: DiagramScene | null | undefined): Diag
   const cleaned = sanitizeDiagramScene(scene?.elements ?? [], undefined, scene?.files);
   const safeElements = cleaned.elements
     .filter((el) => typeof el.type === 'string' && SAFE_VIEWER_ELEMENT_TYPES.has(el.type))
+    .filter((el) => {
+      // Drop image elements whose referenced file was stripped (e.g. SVG / external URL / missing file)
+      if (el.type === 'image') {
+        const fid = typeof el.fileId === 'string' ? el.fileId : '';
+        return Boolean(fid && cleaned.files && Object.prototype.hasOwnProperty.call(cleaned.files, fid));
+      }
+      return true;
+    })
     .map((el) => {
       const copy = { ...el };
       delete copy.customData;

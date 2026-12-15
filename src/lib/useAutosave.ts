@@ -26,8 +26,16 @@ export interface FlushResult {
 const RETRY_BASE_MS = 3_000;
 const RETRY_MAX_MS = 30_000;
 
-function storageKey(candidateId: string, assessmentId: string) {
+function legacyStorageKey(candidateId: string, assessmentId: string) {
   return `h365_pending_${candidateId}_${assessmentId}`;
+}
+
+function entryStoragePrefix(candidateId: string, assessmentId: string) {
+  return `h365_pending_${candidateId}_${assessmentId}__`;
+}
+
+function entryStorageKey(candidateId: string, assessmentId: string, queueKey: string) {
+  return `${entryStoragePrefix(candidateId, assessmentId)}${queueKey}`;
 }
 
 export function useAutosave(
@@ -55,32 +63,74 @@ export function useAutosave(
   // Serialize in-flight requests per queueKey so older requests cannot overwrite newer DB writes
   const inFlightByKeyRef = useRef<Map<string, { item: PendingItem; promise: Promise<boolean> }>>(new Map());
 
-  const persistLocal = useCallback(() => {
-    if (!candidateId || !assessmentId) return;
-    // Key by `${questionId}:${channel}` so recovery keeps 'main' and 'diagram' isolated
-    const obj: Record<string, LocalPendingEntry<AnswerPatch>> = {};
-    const addEntry = (entry: PendingItem) => {
-      const k = `${entry.questionId}:${entry.channel}`;
-      const existing = obj[k];
-      obj[k] = {
-        questionId: entry.questionId,
-        channel: entry.channel,
-        patch: { ...(existing?.patch ?? {}), ...entry.patch },
-        editedAt: Math.max(existing?.editedAt ?? 0, entry.editedAt),
-        baseServerUpdatedAt: entry.baseServerUpdatedAt ?? existing?.baseServerUpdatedAt,
-      };
-    };
-    // Preserve items that failed with permanent errors (e.g. size cap or temporary pause) so a reload never discards them
-    for (const entry of permanentFailedItemsRef.current.values()) addEntry(entry);
-    for (const { item } of inFlightByKeyRef.current.values()) addEntry(item);
-    for (const entry of pendingRef.current.values()) addEntry(entry);
+  /** Persists a single `${questionId}:${channel}` entry to its own localStorage key so one oversized diagram
+   *  cannot cause QuotaExceededError across other questions or wipe another tab's entries. */
+  const persistEntry = useCallback(
+    (queueKey: string) => {
+      if (!candidateId || !assessmentId) return;
+      const key = entryStorageKey(candidateId, assessmentId, queueKey);
+      const sources: PendingItem[] = [];
+      const perm = permanentFailedItemsRef.current.get(queueKey);
+      if (perm) sources.push(perm);
+      const flight = inFlightByKeyRef.current.get(queueKey);
+      if (flight) sources.push(flight.item);
+      const pend = pendingRef.current.get(queueKey);
+      if (pend) sources.push(pend);
 
-    if (Object.keys(obj).length === 0) {
-      safeStorage.removeItem(storageKey(candidateId, assessmentId));
-    } else {
-      safeStorage.setItem(storageKey(candidateId, assessmentId), JSON.stringify(obj));
-    }
-  }, [candidateId, assessmentId]);
+      if (sources.length === 0) {
+        safeStorage.removeItem(key);
+        return;
+      }
+
+      let mergedPatch: AnswerPatch = {};
+      let mergedEditedAt = 0;
+      let mergedBase: string | null | undefined;
+      for (const entry of sources) {
+        mergedPatch = { ...mergedPatch, ...entry.patch };
+        mergedEditedAt = Math.max(mergedEditedAt, entry.editedAt);
+        if (entry.baseServerUpdatedAt !== undefined) mergedBase = entry.baseServerUpdatedAt;
+      }
+      const first = sources[0];
+      const payload: LocalPendingEntry<AnswerPatch> = {
+        questionId: first.questionId,
+        channel: first.channel,
+        patch: mergedPatch,
+        editedAt: mergedEditedAt,
+        baseServerUpdatedAt: mergedBase,
+      };
+      safeStorage.setItem(key, JSON.stringify(payload));
+    },
+    [candidateId, assessmentId],
+  );
+
+  /** When one channel (e.g. `Q1:main`) saves and advances `answers.updated_at`, advance the sibling channel's
+   *  `baseServerUpdatedAt` if it still has unsynced local edits so reload recovery never discards them. */
+  const advanceSiblingBaseTimestamp = useCallback(
+    (questionId: string, savedChannel: Channel, updatedAt: string) => {
+      const siblingChannel: Channel = savedChannel === 'main' ? 'diagram' : 'main';
+      const siblingKey = `${questionId}:${siblingChannel}`;
+      let touched = false;
+      const perm = permanentFailedItemsRef.current.get(siblingKey);
+      if (perm) {
+        perm.baseServerUpdatedAt = updatedAt;
+        touched = true;
+      }
+      const flight = inFlightByKeyRef.current.get(siblingKey);
+      if (flight) {
+        flight.item.baseServerUpdatedAt = updatedAt;
+        touched = true;
+      }
+      const pend = pendingRef.current.get(siblingKey);
+      if (pend) {
+        pend.baseServerUpdatedAt = updatedAt;
+        touched = true;
+      }
+      if (touched) {
+        persistEntry(siblingKey);
+      }
+    },
+    [persistEntry],
+  );
 
   const setPermanentError = useCallback((queueKey: string, msg: string | null) => {
     if (msg === null) {
@@ -104,6 +154,16 @@ export function useAutosave(
     }
   }, []);
 
+  // Cancel pending debounce/retry timers if editing is revoked mid-session (e.g. expiry or archive)
+  useEffect(() => {
+    if (!canEdit) {
+      for (const t of timersRef.current.values()) window.clearTimeout(t);
+      timersRef.current.clear();
+      for (const t of retryTimersRef.current.values()) window.clearTimeout(t);
+      retryTimersRef.current.clear();
+    }
+  }, [canEdit]);
+
   const syncIdleStatus = useCallback(() => {
     if (!mountedRef.current) return;
     if (Object.keys(permanentErrorsRef.current).length > 0) {
@@ -126,12 +186,17 @@ export function useAutosave(
 
   const flushKey = useCallback(
     async (queueKey: string): Promise<boolean> => {
-      if (!candidateId || !assessmentId || !canEdit) return false;
+      if (!candidateId || !assessmentId || !canEditRef.current) return false;
 
-      // If this exact key already has a request in flight, wait for it and then flush any newer pending edits
+      // If this exact key already has a request in flight, wait for it and then await any chained
+      // follow-up flight or flush any remaining pending edits.
       const existingFlight = inFlightByKeyRef.current.get(queueKey);
       if (existingFlight) {
         const prevOk = await existingFlight.promise;
+        const nextFlight = inFlightByKeyRef.current.get(queueKey);
+        if (nextFlight && nextFlight !== existingFlight) {
+          return flushKey(queueKey);
+        }
         if (pendingRef.current.has(queueKey) && !(queueKey in permanentErrorsRef.current)) {
           return flushKey(queueKey);
         }
@@ -181,11 +246,16 @@ export function useAutosave(
 
         if (error) {
           if (isPermanentSaveError(error)) {
-            const msg = describeSaveError(error);
-            retryAttemptsRef.current.delete(queueKey);
-            permanentFailedItemsRef.current.set(queueKey, item);
-            setPermanentError(queueKey, msg);
-            if (mountedRef.current) setStatus('permanent_error');
+            // If a newer edit arrived while this failing request was in flight (e.g. candidate shrank an
+            // oversized diagram), do NOT latch a permanent error that would block flushing the newer edit.
+            const newerPending = pendingRef.current.get(queueKey);
+            if (!newerPending || newerPending.editedAt <= item.editedAt) {
+              const msg = describeSaveError(error);
+              retryAttemptsRef.current.delete(queueKey);
+              permanentFailedItemsRef.current.set(queueKey, item);
+              setPermanentError(queueKey, msg);
+              if (mountedRef.current) setStatus('permanent_error');
+            }
           } else {
             // Re-queue transient failure without overwriting newer edits that arrived while in flight
             const cur = pendingRef.current.get(queueKey);
@@ -201,8 +271,8 @@ export function useAutosave(
               setStatus('error');
             }
 
-            // Schedule exponential backoff retry while mounted & online
-            if (mountedRef.current && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+            // Schedule exponential backoff retry while mounted, editable & online
+            if (mountedRef.current && canEditRef.current && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
               const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempt - 1));
               clearRetryTimer(queueKey);
               retryTimersRef.current.set(
@@ -222,24 +292,26 @@ export function useAutosave(
         setPermanentError(queueKey, null);
         if (savedUpdatedAt) {
           onServerSavedRef.current?.(item.questionId, savedUpdatedAt);
+          advanceSiblingBaseTimestamp(item.questionId, item.channel, savedUpdatedAt);
         }
         return true;
       })();
 
       inFlightByKeyRef.current.set(queueKey, { item, promise });
-      persistLocal();
+      persistEntry(queueKey);
 
       let ok = false;
       try {
         ok = await promise;
       } finally {
         inFlightByKeyRef.current.delete(queueKey);
-        persistLocal();
+        persistEntry(queueKey);
         syncIdleStatus();
       }
 
       // If newer edits arrived for this queueKey while the request was in flight, flush them immediately
-      if (ok && pendingRef.current.has(queueKey)) {
+      // (even if the older in-flight attempt failed permanently, e.g. candidate shrank a diagram).
+      if (pendingRef.current.has(queueKey) && !(queueKey in permanentErrorsRef.current) && (ok || !retryAttemptsRef.current.has(queueKey))) {
         const debounceTimer = timersRef.current.get(queueKey);
         if (debounceTimer) {
           window.clearTimeout(debounceTimer);
@@ -250,7 +322,7 @@ export function useAutosave(
 
       return ok;
     },
-    [candidateId, assessmentId, canEdit, clearRetryTimer, persistLocal, setPermanentError, syncIdleStatus],
+    [advanceSiblingBaseTimestamp, candidateId, assessmentId, clearRetryTimer, persistEntry, setPermanentError, syncIdleStatus],
   );
 
   const enqueue = useCallback(
@@ -261,23 +333,28 @@ export function useAutosave(
       debounceMs = 800,
       baseServerUpdatedAt?: string | null,
     ) => {
-      if (!canEdit) return;
       const queueKey = `${questionId}:${channel}`;
       const existing = pendingRef.current.get(queueKey);
-      pendingRef.current.set(queueKey, {
+      const nextEntry: PendingItem = {
         questionId,
         channel,
         patch: { ...(existing?.patch ?? {}), ...patch },
         editedAt: Date.now(),
         baseServerUpdatedAt: baseServerUpdatedAt !== undefined ? baseServerUpdatedAt : existing?.baseServerUpdatedAt,
-      });
+      };
+      pendingRef.current.set(queueKey, nextEntry);
+
+      // Always mirror to localStorage (even if canEdit just flipped false during archive/expiry unmount)
+      persistEntry(queueKey);
+
+      if (!canEditRef.current) return;
 
       // Clear permanent error & backoff for this channel on new edit so user can shrink & retry
       clearRetryTimer(queueKey);
       retryAttemptsRef.current.delete(queueKey);
       permanentFailedItemsRef.current.delete(queueKey);
       setPermanentError(queueKey, null);
-      persistLocal();
+      persistEntry(queueKey);
 
       const prevTimer = timersRef.current.get(queueKey);
       if (prevTimer) window.clearTimeout(prevTimer);
@@ -289,7 +366,7 @@ export function useAutosave(
         }, debounceMs),
       );
     },
-    [canEdit, clearRetryTimer, flushKey, persistLocal, setPermanentError],
+    [clearRetryTimer, flushKey, persistEntry, setPermanentError],
   );
 
   const flushAll = useCallback(async (): Promise<FlushResult> => {
@@ -323,54 +400,86 @@ export function useAutosave(
     };
   }, [flushKey]);
 
-  /** Recovers unsynced localStorage edits newer than server rows. */
+  /** Recovers unsynced localStorage edits newer than server rows (reads per-channel keys + legacy single key). */
   const recoverLocalEdits = useCallback(
     (serverAnswers: Record<string, Answer>): { merged: Record<string, Answer>; recoveredCount: number } => {
       if (!candidateId || !assessmentId) return { merged: serverAnswers, recoveredCount: 0 };
-      const raw = safeStorage.getItem(storageKey(candidateId, assessmentId));
-      if (!raw) return { merged: serverAnswers, recoveredCount: 0 };
-      try {
-        const parsed = JSON.parse(raw) as Record<string, LocalPendingEntry<AnswerPatch>>;
-        const merged = { ...serverAnswers };
-        let recoveredCount = 0;
-        for (const [rawKey, entry] of Object.entries(parsed)) {
-          const colonIdx = rawKey.lastIndexOf(':');
-          const keyHasChannel = colonIdx > 0 && (rawKey.slice(colonIdx + 1) === 'main' || rawKey.slice(colonIdx + 1) === 'diagram');
-          const qid = entry.questionId ?? (keyHasChannel ? rawKey.slice(0, colonIdx) : rawKey);
-          const channel: Channel =
-            entry.channel === 'diagram' || entry.channel === 'main'
-              ? entry.channel
-              : keyHasChannel
-                ? (rawKey.slice(colonIdx + 1) as Channel)
-                : 'main';
-          const srv = serverAnswers[qid];
-          if (shouldApplyRecovered(entry.editedAt, srv?.updated_at, entry.baseServerUpdatedAt)) {
-            recoveredCount += 1;
-            const base: Answer = merged[qid] ?? srv ?? {
-              candidate_id: candidateId,
-              assessment_id: assessmentId,
-              question_id: qid,
-              rich_text_json: null,
-              rich_text_html: null,
-              rich_text_plain: null,
-              code: null,
-              code_language: 'sql',
-              diagram_scene: null,
-              diagram_png: null,
-              updated_at: new Date(entry.editedAt).toISOString(),
-            };
-            merged[qid] = { ...base, ...entry.patch };
-            enqueue(qid, entry.patch, channel, 200, srv?.updated_at ?? null);
+
+      const entries: Array<{ storageKey: string | null; rawKey: string; entry: LocalPendingEntry<AnswerPatch> }> = [];
+      const prefix = entryStoragePrefix(candidateId, assessmentId);
+      for (const k of safeStorage.keysWithPrefix(prefix)) {
+        const raw = safeStorage.getItem(k);
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw) as LocalPendingEntry<AnswerPatch>;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            entries.push({ storageKey: k, rawKey: k.slice(prefix.length), entry: parsed });
+          } else {
+            safeStorage.removeItem(k);
           }
+        } catch {
+          safeStorage.removeItem(k);
         }
-        if (recoveredCount === 0) {
-          safeStorage.removeItem(storageKey(candidateId, assessmentId));
-        }
-        return { merged, recoveredCount };
-      } catch {
-        safeStorage.removeItem(storageKey(candidateId, assessmentId));
-        return { merged: serverAnswers, recoveredCount: 0 };
       }
+
+      // Migrate any legacy single-key backup seamlessly
+      const legKey = legacyStorageKey(candidateId, assessmentId);
+      const legRaw = safeStorage.getItem(legKey);
+      if (legRaw) {
+        try {
+          const parsed = JSON.parse(legRaw) as Record<string, LocalPendingEntry<AnswerPatch>>;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            for (const [rawKey, entry] of Object.entries(parsed)) {
+              if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+                entries.push({ storageKey: null, rawKey, entry });
+              }
+            }
+          }
+        } catch {
+          // corrupt legacy entry — cleared below
+        }
+        safeStorage.removeItem(legKey);
+      }
+
+      if (entries.length === 0) return { merged: serverAnswers, recoveredCount: 0 };
+
+      const merged = { ...serverAnswers };
+      let recoveredCount = 0;
+      for (const { storageKey: sk, rawKey, entry } of entries) {
+        const colonIdx = rawKey.lastIndexOf(':');
+        const keyHasChannel =
+          colonIdx > 0 && (rawKey.slice(colonIdx + 1) === 'main' || rawKey.slice(colonIdx + 1) === 'diagram');
+        const qid = entry.questionId ?? (keyHasChannel ? rawKey.slice(0, colonIdx) : rawKey);
+        const channel: Channel =
+          entry.channel === 'diagram' || entry.channel === 'main'
+            ? entry.channel
+            : keyHasChannel
+              ? (rawKey.slice(colonIdx + 1) as Channel)
+              : 'main';
+        const srv = serverAnswers[qid];
+        if (shouldApplyRecovered(entry.editedAt, srv?.updated_at, entry.baseServerUpdatedAt)) {
+          recoveredCount += 1;
+          const base: Answer = merged[qid] ?? srv ?? {
+            candidate_id: candidateId,
+            assessment_id: assessmentId,
+            question_id: qid,
+            rich_text_json: null,
+            rich_text_html: null,
+            rich_text_plain: null,
+            code: null,
+            code_language: 'sql',
+            diagram_scene: null,
+            diagram_png: null,
+            updated_at: new Date(entry.editedAt).toISOString(),
+          };
+          merged[qid] = { ...base, ...entry.patch };
+          enqueue(qid, entry.patch, channel, 200, srv?.updated_at ?? null);
+        } else if (sk) {
+          safeStorage.removeItem(sk);
+        }
+      }
+
+      return { merged, recoveredCount };
     },
     [candidateId, assessmentId, enqueue],
   );

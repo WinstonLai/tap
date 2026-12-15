@@ -45,17 +45,18 @@ interface QuantifierInfo {
   end: number;
   isVariable: boolean;
   isRepeating: boolean;
+  isUnbounded: boolean;
 }
 
 function readQuantifier(pattern: string, start: number): QuantifierInfo | null {
   const ch = pattern[start];
   if (ch === '+' || ch === '*') {
     const end = pattern[start + 1] === '?' ? start + 2 : start + 1;
-    return { end, isVariable: true, isRepeating: true };
+    return { end, isVariable: true, isRepeating: true, isUnbounded: true };
   }
   if (ch === '?') {
     const end = pattern[start + 1] === '?' ? start + 2 : start + 1;
-    return { end, isVariable: true, isRepeating: false };
+    return { end, isVariable: true, isRepeating: false, isUnbounded: false };
   }
   if (ch === '{') {
     const m = pattern.slice(start).match(/^\{(\d+)(?:,(\d*))?\}\??/);
@@ -67,46 +68,134 @@ function readQuantifier(pattern: string, start: number): QuantifierInfo | null {
         end: start + m[0].length,
         isVariable: max !== min,
         isRepeating: max > 1,
+        isUnbounded: max === Infinity,
       };
     }
   }
   return null;
 }
 
+const BROAD_ESCAPES = new Set(['w', 'W', 's', 'S', 'd', 'D']);
+
+function isMatchAllCharClass(content: string): boolean {
+  const norm = content.replace(/\s+/g, '');
+  return (
+    norm.includes('\\s\\S') ||
+    norm.includes('\\S\\s') ||
+    norm.includes('\\w\\W') ||
+    norm.includes('\\W\\w') ||
+    norm.includes('\\d\\D') ||
+    norm.includes('\\D\\d')
+  );
+}
+
 export function checkRegexSafety(pattern: string): string | null {
   if (!pattern || typeof pattern !== 'string') return 'Empty pattern';
   if (pattern.length > 240) return 'Pattern exceeds 240 characters';
+  if (/[\x00-\x1f]/.test(pattern)) {
+    return 'Control characters are not allowed in rubric patterns (double-escape \\b / \\f in JSON)';
+  }
 
   // Scan pattern to reject exponential/polynomial ReDoS constructs while allowing safe optional groups like (\+08:00)?
-  const stack: Array<{ hasVariableQuantifier: boolean; hasAlternation: boolean }> = [
-    { hasVariableQuantifier: false, hasAlternation: false },
+  const stack: Array<{
+    hasVariableQuantifier: boolean;
+    hasAlternation: boolean;
+    branchWildcards: number;
+    branchBroadQuantifiers: number;
+    consecutiveBroad: number;
+  }> = [
+    {
+      hasVariableQuantifier: false,
+      hasAlternation: false,
+      branchWildcards: 0,
+      branchBroadQuantifiers: 0,
+      consecutiveBroad: 0,
+    },
   ];
   let inCharClass = false;
-  let unboundedWildcards = 0;
+  let charClassStart = -1;
+
+  const checkBroadQuantifier = (
+    frame: (typeof stack)[number],
+    q: QuantifierInfo,
+    isWildcard: boolean,
+  ): string | null => {
+    if (!q.isUnbounded) {
+      frame.consecutiveBroad = 0;
+      return null;
+    }
+    if (isWildcard) {
+      frame.branchWildcards += 1;
+      if (frame.branchWildcards > 2) {
+        return 'Too many unbounded wildcards (polynomial backtracking risk)';
+      }
+    }
+    frame.branchBroadQuantifiers += 1;
+    frame.consecutiveBroad += 1;
+    if (frame.consecutiveBroad >= 3) {
+      return 'Adjacent overlapping unbounded quantifiers (polynomial backtracking risk)';
+    }
+    if (frame.branchBroadQuantifiers > 4) {
+      return 'Too many unbounded quantifiers in a single branch (polynomial backtracking risk)';
+    }
+    return null;
+  };
 
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i];
+    const top = stack[stack.length - 1];
     if (ch === '\\') {
       const next = pattern[i + 1];
-      if (!inCharClass && next && next >= '1' && next <= '9') {
+      if (!inCharClass && next && ((next >= '1' && next <= '9') || next === 'k')) {
         return 'Backreferences are not allowed in rubric patterns';
       }
+      if (!inCharClass && next && BROAD_ESCAPES.has(next)) {
+        const q = readQuantifier(pattern, i + 2);
+        if (q) {
+          if (q.isVariable) top.hasVariableQuantifier = true;
+          const err = checkBroadQuantifier(top, q, false);
+          if (err) return err;
+          i = q.end - 1;
+          continue;
+        }
+      }
+      if (!inCharClass) top.consecutiveBroad = 0;
       i += 1;
       continue;
     }
     if (inCharClass) {
-      if (ch === ']') inCharClass = false;
+      if (ch === ']') {
+        inCharClass = false;
+        const content = pattern.slice(charClassStart + 1, i);
+        const q = readQuantifier(pattern, i + 1);
+        if (q) {
+          if (q.isVariable) top.hasVariableQuantifier = true;
+          const err = checkBroadQuantifier(top, q, isMatchAllCharClass(content));
+          if (err) return err;
+          i = q.end - 1;
+        } else {
+          top.consecutiveBroad = 0;
+        }
+      }
       continue;
     }
     if (ch === '[') {
       inCharClass = true;
+      charClassStart = i;
       continue;
     }
     if (ch === '(') {
       if (pattern.startsWith('(?<=', i) || pattern.startsWith('(?<!', i)) {
         return 'Lookbehind assertions are not allowed in rubric patterns';
       }
-      stack.push({ hasVariableQuantifier: false, hasAlternation: false });
+      top.consecutiveBroad = 0;
+      stack.push({
+        hasVariableQuantifier: false,
+        hasAlternation: false,
+        branchWildcards: 0,
+        branchBroadQuantifiers: 0,
+        consecutiveBroad: 0,
+      });
       if (pattern[i + 1] === '?') {
         if (pattern[i + 2] === ':' || pattern[i + 2] === '=' || pattern[i + 2] === '!') {
           i += 2;
@@ -118,12 +207,16 @@ export function checkRegexSafety(pattern: string): string | null {
       continue;
     }
     if (ch === '|') {
-      stack[stack.length - 1].hasAlternation = true;
+      top.hasAlternation = true;
+      top.branchWildcards = 0;
+      top.branchBroadQuantifiers = 0;
+      top.consecutiveBroad = 0;
       continue;
     }
     if (ch === ')') {
       if (stack.length > 1) {
         const group = stack.pop()!;
+        const parent = stack[stack.length - 1];
         const q = readQuantifier(pattern, i + 1);
         if (q) {
           if (q.isRepeating && group.hasVariableQuantifier) {
@@ -133,27 +226,41 @@ export function checkRegexSafety(pattern: string): string | null {
             return 'Potentially catastrophic alternating quantifier';
           }
           if (q.isVariable || group.hasVariableQuantifier) {
-            stack[stack.length - 1].hasVariableQuantifier = true;
+            parent.hasVariableQuantifier = true;
+          }
+          if (group.hasAlternation) {
+            parent.hasAlternation = true;
           }
           i = q.end - 1;
-        } else if (group.hasVariableQuantifier) {
-          stack[stack.length - 1].hasVariableQuantifier = true;
+        } else {
+          if (group.hasVariableQuantifier) parent.hasVariableQuantifier = true;
+          if (group.hasAlternation) parent.hasAlternation = true;
         }
+        parent.consecutiveBroad = 0;
       }
       continue;
     }
-    if (ch === '.' && (pattern[i + 1] === '*' || pattern[i + 1] === '+')) {
-      unboundedWildcards += 1;
-      if (unboundedWildcards > 2) {
-        return 'Too many unbounded wildcards (polynomial backtracking risk)';
+    if (ch === '.') {
+      const q = readQuantifier(pattern, i + 1);
+      if (q) {
+        if (q.isVariable) top.hasVariableQuantifier = true;
+        const err = checkBroadQuantifier(top, q, true);
+        if (err) return err;
+        i = q.end - 1;
+        continue;
       }
+      top.consecutiveBroad = 0;
+      continue;
     }
     const q = readQuantifier(pattern, i);
     if (q) {
       if (q.isVariable) {
-        stack[stack.length - 1].hasVariableQuantifier = true;
+        top.hasVariableQuantifier = true;
       }
+      top.consecutiveBroad = 0;
       i = q.end - 1;
+    } else {
+      top.consecutiveBroad = 0;
     }
   }
 
@@ -209,7 +316,7 @@ export function validateQuestion(
   if (!q.id || !/^[A-Z][0-9A-Z_-]{0,15}$/.test(q.id)) {
     errors.push(`Question "${q.id}": invalid id format (expected e.g. A1, B2).`);
   }
-  if (!sections[q.section]) {
+  if (!Object.prototype.hasOwnProperty.call(sections, q.section) || !sections[q.section]) {
     errors.push(`${q.id}: unknown section "${q.section}".`);
   }
   if (!['rich_text', 'code', 'diagram_plus_text'].includes(q.answer_type)) {
@@ -365,47 +472,81 @@ export function normalizeGeneratedPayload(
   raw: GeneratedAssessmentPayload,
   fallbackModules: Healthy365ModuleId[],
 ): GeneratedAssessmentPayload {
-  const validMods = [...new Set((raw.dataset_spec?.modules ?? []).filter(isHealthy365ModuleId))];
+  const safeRaw = raw && typeof raw === 'object' ? raw : ({} as Partial<GeneratedAssessmentPayload>);
+  const rawModules = Array.isArray(safeRaw.dataset_spec?.modules) ? safeRaw.dataset_spec.modules : [];
+  const validMods = [...new Set(rawModules.map(String).filter(isHealthy365ModuleId))];
   const modules = validMods.length ? validMods : fallbackModules;
   const normalizedSections: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw.sections ?? {})) {
+  const rawSections =
+    safeRaw.sections && typeof safeRaw.sections === 'object' && !Array.isArray(safeRaw.sections)
+      ? safeRaw.sections
+      : {};
+  for (const [k, v] of Object.entries(rawSections)) {
     const key = String(k).trim().toUpperCase();
-    if (key) normalizedSections[key] = String(v ?? '').trim();
+    if (key && key !== '__PROTO__' && key !== 'CONSTRUCTOR' && key !== 'PROTOTYPE') {
+      normalizedSections[key] = String(v ?? '').trim();
+    }
   }
+
+  const rawQuestions = Array.isArray(safeRaw.questions)
+    ? safeRaw.questions.filter((q): q is GeneratedQuestion => Boolean(q && typeof q === 'object' && !Array.isArray(q)))
+    : [];
+
+  const rawAnomalies = Array.isArray(safeRaw.dataset_spec?.anomalies)
+    ? safeRaw.dataset_spec.anomalies
+        .filter((a) => Boolean(a && typeof a === 'object' && !Array.isArray(a)))
+        .map((a) => ({
+          table: String(a.table ?? '').trim(),
+          code: String(a.code ?? '').trim(),
+          rate: Number.isFinite(Number(a.rate)) ? Number(a.rate) : 0.03,
+          ...(typeof a.notes === 'string' && a.notes.trim() ? { notes: a.notes.trim() } : {}),
+        }))
+        .filter((a) => a.table && a.code)
+    : [];
 
   return {
     assessment_info: {
-      title: String(raw.assessment_info?.title ?? 'Healthy 365 Data Engineering Assessment').trim(),
-      intro_md: String(raw.assessment_info?.intro_md ?? '').trim(),
+      title: String(safeRaw.assessment_info?.title ?? 'Healthy 365 Data Engineering Assessment').trim(),
+      intro_md: String(safeRaw.assessment_info?.intro_md ?? '').trim(),
     },
     sections: normalizedSections,
-    questions: (raw.questions ?? []).map((q) => ({
-      id: String(q.id ?? '').trim().toUpperCase(),
-      section: String(q.section ?? 'A').trim().toUpperCase(),
-      title: String(q.title ?? '').trim(),
-      answer_type: (['rich_text', 'code', 'diagram_plus_text'].includes(q.answer_type)
-        ? q.answer_type
-        : 'rich_text') as GeneratedQuestion['answer_type'],
-      max_score: Number(q.max_score) || 0,
-      prompt_md: String(q.prompt_md ?? '').trim(),
-      model_answer_md: String(q.model_answer_md ?? '').trim(),
-      rubric: (q.rubric ?? []).map((r, idx) => ({
-        id: r.id || `${String(q.id ?? 'Q').trim().toUpperCase()}-${idx + 1}`,
-        label: String(r.label ?? '').trim(),
-        points: Number(r.points) || 0,
-        patterns: Array.isArray(r.patterns) ? r.patterns.map(String) : [],
-        match: r.match === 'all' ? 'all' : 'any',
-        source: (['any', 'text', 'code', 'diagram'].includes(r.source) ? r.source : 'any') as GeneratedRubricItem['source'],
-      })),
-    })),
+    questions: rawQuestions.map((q) => {
+      const qId = String(q.id ?? '').trim().toUpperCase();
+      const rawRubric = Array.isArray(q.rubric)
+        ? q.rubric.filter((r) => Boolean(r && typeof r === 'object' && !Array.isArray(r)))
+        : [];
+      return {
+        id: qId,
+        section: String(q.section ?? 'A').trim().toUpperCase(),
+        title: String(q.title ?? '').trim(),
+        answer_type: (['rich_text', 'code', 'diagram_plus_text'].includes(q.answer_type)
+          ? q.answer_type
+          : 'rich_text') as GeneratedQuestion['answer_type'],
+        max_score: Number(q.max_score) || 0,
+        prompt_md: String(q.prompt_md ?? '').trim(),
+        model_answer_md: String(q.model_answer_md ?? '').trim(),
+        rubric: rawRubric.map((r, idx) => ({
+          id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `${qId || 'Q'}-${idx + 1}`,
+          label: String(r.label ?? '').trim(),
+          points: Number(r.points) || 0,
+          patterns: Array.isArray(r.patterns) ? r.patterns.map(String) : [],
+          match: r.match === 'all' ? 'all' : 'any',
+          source: (['any', 'text', 'code', 'diagram'].includes(r.source) ? r.source : 'any') as GeneratedRubricItem['source'],
+        })),
+      };
+    }),
     dataset_spec: {
-      user_count: Math.min(DATASET_USER_COUNT_MAX, Math.max(DATASET_USER_COUNT_MIN, Number(raw.dataset_spec?.user_count) || 250)),
-      days: Math.min(DATASET_DAYS_MAX, Math.max(DATASET_DAYS_MIN, Number(raw.dataset_spec?.days) || 28)),
-      start_date: isValidIsoDate(raw.dataset_spec?.start_date ?? '')
-        ? raw.dataset_spec.start_date
+      user_count: Math.round(
+        Math.min(DATASET_USER_COUNT_MAX, Math.max(DATASET_USER_COUNT_MIN, Number(safeRaw.dataset_spec?.user_count) || 250)),
+      ),
+      days: Math.round(
+        Math.min(DATASET_DAYS_MAX, Math.max(DATASET_DAYS_MIN, Number(safeRaw.dataset_spec?.days) || 28)),
+      ),
+      start_date: isValidIsoDate(safeRaw.dataset_spec?.start_date ?? '')
+        ? safeRaw.dataset_spec!.start_date
         : '2026-10-01',
       modules,
-      anomalies: Array.isArray(raw.dataset_spec?.anomalies) ? raw.dataset_spec.anomalies : [],
+      anomalies: rawAnomalies,
     },
   };
 }

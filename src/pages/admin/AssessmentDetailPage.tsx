@@ -31,6 +31,7 @@ export default function AssessmentDetailPage() {
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
   const [publishNoDataConfirmOpen, setPublishNoDataConfirmOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [regenQuestionId, setRegenQuestionId] = useState<string | null>(null);
   const [regenInstructions, setRegenInstructions] = useState('');
 
@@ -156,50 +157,72 @@ export default function AssessmentDetailPage() {
     options?: { allowMissingSampleData?: boolean },
   ) => {
     if (!assessment) return;
+    const isRestoringFromArchive = assessment.status === 'archived' && nextStatus === 'published';
     if (nextStatus === 'published') {
-      const hasUnsavedOverview =
-        editTitle.trim() !== assessment.title ||
-        editCycle.trim() !== assessment.cycle_name ||
-        editIntro !== assessment.intro_md;
-      if (hasUnsavedOverview) {
-        setError('Please save your overview changes before publishing.');
-        return;
+      if (assessment.status === 'draft') {
+        const hasUnsavedOverview =
+          editTitle.trim() !== assessment.title ||
+          editCycle.trim() !== assessment.cycle_name ||
+          editIntro !== assessment.intro_md;
+        if (hasUnsavedOverview) {
+          setError('Please save your overview changes before publishing.');
+          return;
+        }
+        if (validation && !validation.valid) {
+          setError('Resolve all validation errors (marks=100, rubric sums, self-check >= 85%) before publishing.');
+          return;
+        }
+        if (
+          !options?.allowMissingSampleData &&
+          !assessment.sample_data_path &&
+          (assessment.domain_modules?.length ?? 0) > 0
+        ) {
+          setModalError(null);
+          setPublishNoDataConfirmOpen(true);
+          return;
+        }
+      } else if (isRestoringFromArchive) {
+        if (questions.length === 0 || (validation && validation.totalMarks <= 0)) {
+          setError('Cannot restore an assessment with zero questions or zero marks.');
+          return;
+        }
       }
-      if (validation && !validation.valid) {
-        setError('Resolve all validation errors (marks=100, rubric sums, self-check >= 85%) before publishing.');
-        return;
-      }
-      if (
-        !options?.allowMissingSampleData &&
-        !assessment.sample_data_path &&
-        (assessment.domain_modules?.length ?? 0) > 0
-      ) {
-        setPublishNoDataConfirmOpen(true);
-        return;
-      }
+    }
+    if (nextStatus === 'draft' && candidateCount > 0) {
+      setError('Cannot return a variation with assigned candidates back to draft. Clone it instead.');
+      return;
     }
     setBusyAction(nextStatus);
     setError(null);
+    setModalError(null);
     try {
       const { data, error: updErr } = await supabase
         .from('assessments')
         .update({
           status: nextStatus,
-          ...(validation ? { total_marks: validation.totalMarks } : {}),
+          ...(validation && validation.totalMarks > 0 ? { total_marks: validation.totalMarks } : {}),
         })
         .eq('id', assessment.id)
         .select()
         .single();
       if (updErr) {
-        setError(await errorMessage(updErr));
+        const msg = await errorMessage(updErr);
+        setError(msg);
+        setModalError(msg);
         return;
       }
       setAssessment(data as Assessment);
       setArchiveConfirmOpen(false);
       setPublishNoDataConfirmOpen(false);
-      setNotice(`Assessment status updated to "${nextStatus}".`);
+      setNotice(
+        isRestoringFromArchive && validation && !validation.valid
+          ? `Assessment restored to "published" (note: ${validation.errors.length} validation warning(s) remain).`
+          : `Assessment status updated to "${nextStatus}".`,
+      );
     } catch (e) {
-      setError(await errorMessage(e));
+      const msg = await errorMessage(e);
+      setError(msg);
+      setModalError(msg);
     } finally {
       setBusyAction(null);
     }
@@ -209,32 +232,38 @@ export default function AssessmentDetailPage() {
     if (!assessment || candidateCount > 0) return;
     setBusyAction('delete');
     setError(null);
+    setModalError(null);
     try {
       const pathToRemove = assessment.sample_data_path;
-      let sharedPath = false;
+      let canDeleteStorage = false;
       if (pathToRemove) {
-        const { data: others } = await supabase
+        const { data: others, error: sharedErr } = await supabase
           .from('assessments')
           .select('id')
           .eq('sample_data_path', pathToRemove)
           .neq('id', assessment.id)
           .limit(1);
-        sharedPath = Boolean(others?.length);
+        // Only delete storage object if the shared-reference check succeeded and found 0 other owners
+        canDeleteStorage = !sharedErr && !others?.length;
       }
 
       const { error: delErr } = await supabase.from('assessments').delete().eq('id', assessment.id);
       if (delErr) {
-        setError(await errorMessage(delErr));
+        const msg = await errorMessage(delErr);
+        setError(msg);
+        setModalError(msg);
         return;
       }
       // Clean up unshared Storage ZIP to avoid orphaned free-tier storage objects
-      if (pathToRemove && !sharedPath) {
+      if (pathToRemove && canDeleteStorage) {
         await supabase.storage.from(DATA_BUCKET).remove([pathToRemove]).catch(() => undefined);
       }
       setDeleteConfirmOpen(false);
       navigate('/admin/assessments');
     } catch (e) {
-      setError(await errorMessage(e));
+      const msg = await errorMessage(e);
+      setError(msg);
+      setModalError(msg);
     } finally {
       setBusyAction(null);
     }
@@ -322,13 +351,17 @@ export default function AssessmentDetailPage() {
       const nextTotal = Math.round(
         questions.reduce((sum, item) => sum + (item.id === q.id ? Number(patch.max_score) : Number(item.max_score)), 0) * 100,
       ) / 100;
-      if (nextTotal !== Number(assessment.total_marks)) {
-        const { data: aUpd } = await supabase
+      if (nextTotal > 0 && nextTotal !== Number(assessment.total_marks)) {
+        const { data: aUpd, error: aUpdErr } = await supabase
           .from('assessments')
           .update({ total_marks: nextTotal })
           .eq('id', assessment.id)
           .select()
           .single();
+        if (aUpdErr) {
+          setError(`Saved ${q.id}, but could not sync total marks: ${await errorMessage(aUpdErr)}`);
+          return;
+        }
         if (aUpd) setAssessment(aUpd as Assessment);
       }
 
@@ -343,6 +376,7 @@ export default function AssessmentDetailPage() {
   const openRegenerateQuestionModal = (qId: string) => {
     setRegenQuestionId(qId);
     setRegenInstructions('');
+    setModalError(null);
   };
 
   const handleConfirmRegenerateQuestion = async () => {
@@ -351,6 +385,7 @@ export default function AssessmentDetailPage() {
     const instructions = regenInstructions.trim();
     setBusyAction(`regen-${qId}`);
     setError(null);
+    setModalError(null);
     try {
       const { data, error: fnErr } = await supabase.functions.invoke('ai-generate-assessment', {
         body: {
@@ -361,7 +396,9 @@ export default function AssessmentDetailPage() {
         },
       });
       if (fnErr || !data?.question) {
-        setError(await errorMessage(fnErr ?? data?.error));
+        const msg = await errorMessage(fnErr ?? data?.error);
+        setError(msg);
+        setModalError(msg);
         return;
       }
       setQuestions((prev) => prev.map((x) => (x.id === qId ? (data.question as Question) : x)));
@@ -370,7 +407,9 @@ export default function AssessmentDetailPage() {
       setRegenInstructions('');
       setNotice(`AI regenerated ${qId}.`);
     } catch (e) {
-      setError(await errorMessage(e));
+      const msg = await errorMessage(e);
+      setError(msg);
+      setModalError(msg);
     } finally {
       setBusyAction(null);
     }
@@ -452,26 +491,44 @@ export default function AssessmentDetailPage() {
             {assessment.status === 'published' && (
               <Button
                 variant="secondary"
-                onClick={() => setArchiveConfirmOpen(true)}
+                onClick={() => {
+                  setModalError(null);
+                  setArchiveConfirmOpen(true);
+                }}
                 disabled={Boolean(busyAction)}
               >
                 Archive
               </Button>
             )}
             {assessment.status === 'archived' && (
-              <Button
-                variant="secondary"
-                onClick={() => void handleStatusChange('published')}
-                disabled={Boolean(busyAction)}
-              >
-                Restore to Published
-              </Button>
+              <>
+                <Button
+                  variant="secondary"
+                  onClick={() => void handleStatusChange('published')}
+                  disabled={Boolean(busyAction)}
+                >
+                  Restore to Published
+                </Button>
+                {candidateCount === 0 && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => void handleStatusChange('draft')}
+                    disabled={Boolean(busyAction)}
+                    title="Move back to draft so questions and rubrics can be edited"
+                  >
+                    Return to Draft
+                  </Button>
+                )}
+              </>
             )}
             {candidateCount === 0 && (
               <Button
                 variant="danger"
                 size="sm"
-                onClick={() => setDeleteConfirmOpen(true)}
+                onClick={() => {
+                  setModalError(null);
+                  setDeleteConfirmOpen(true);
+                }}
                 disabled={Boolean(busyAction)}
               >
                 Delete
@@ -698,7 +755,8 @@ export default function AssessmentDetailPage() {
               question={q}
               answerKey={keys[q.id]}
               isDraft={isDraft}
-              busy={busyAction === `save-${q.id}` || busyAction === `regen-${q.id}`}
+              busy={Boolean(busyAction)}
+              savingThis={busyAction === `save-${q.id}` || busyAction === `regen-${q.id}`}
               onSave={(patch) => handleSaveQuestion(q, patch)}
               onRegenerate={() => openRegenerateQuestionModal(q.id)}
             />
@@ -714,8 +772,12 @@ export default function AssessmentDetailPage() {
         confirmVariant="danger"
         busy={busyAction === 'archived'}
         onConfirm={() => void handleStatusChange('archived')}
-        onCancel={() => setArchiveConfirmOpen(false)}
+        onCancel={() => {
+          setModalError(null);
+          setArchiveConfirmOpen(false);
+        }}
       >
+        {modalError && <Alert tone="rose">{modalError}</Alert>}
         <p className="text-sm text-slate-600">
           Archiving <strong>{assessment.title}</strong> immediately locks out any assigned candidates who have not yet
           submitted (you can restore it to Published at any time).
@@ -734,8 +796,12 @@ export default function AssessmentDetailPage() {
         confirmVariant="secondary"
         busy={busyAction === 'published'}
         onConfirm={() => void handleStatusChange('published', { allowMissingSampleData: true })}
-        onCancel={() => setPublishNoDataConfirmOpen(false)}
+        onCancel={() => {
+          setModalError(null);
+          setPublishNoDataConfirmOpen(false);
+        }}
       >
+        {modalError && <Alert tone="rose">{modalError}</Alert>}
         <Alert tone="amber">
           This variation has Healthy 365 domain modules configured but <strong>no sample data ZIP</strong> attached
           (cloned drafts clear the source ZIP automatically).
@@ -755,15 +821,23 @@ export default function AssessmentDetailPage() {
         confirmVariant="danger"
         busy={busyAction === 'delete'}
         onConfirm={() => void handleConfirmDelete()}
-        onCancel={() => setDeleteConfirmOpen(false)}
-      />
+        onCancel={() => {
+          setModalError(null);
+          setDeleteConfirmOpen(false);
+        }}
+      >
+        {modalError && <Alert tone="rose">{modalError}</Alert>}
+      </ConfirmModal>
 
       {/* Regenerate question instructions modal */}
       <Modal
         open={Boolean(regenQuestionId)}
         title={`Regenerate Question ${regenQuestionId ?? ''} with AI`}
         onClose={() => {
-          if (!busyAction) setRegenQuestionId(null);
+          if (!busyAction) {
+            setModalError(null);
+            setRegenQuestionId(null);
+          }
         }}
         maxWidth="max-w-lg"
       >
@@ -774,6 +848,7 @@ export default function AssessmentDetailPage() {
           }}
           className="space-y-4"
         >
+          {modalError && <Alert tone="rose">{modalError}</Alert>}
           <p className="text-sm text-slate-600">
             Optionally provide instructions to steer the regenerated prompt, model answer, and keyword rubric for{' '}
             <strong>{regenQuestionId}</strong> (leave blank for a fresh equivalent variation).
@@ -816,6 +891,7 @@ function QuestionEditorCard({
   answerKey,
   isDraft,
   busy,
+  savingThis,
   onSave,
   onRegenerate,
 }: {
@@ -823,6 +899,7 @@ function QuestionEditorCard({
   answerKey?: AnswerKey;
   isDraft: boolean;
   busy: boolean;
+  savingThis: boolean;
   onSave: (patch: {
     title: string;
     prompt_md: string;
@@ -850,6 +927,13 @@ function QuestionEditorCard({
 
   const submitSave = () => {
     try {
+      const trimmedTitle = title.trim();
+      const trimmedPrompt = promptMd.trim();
+      if (!trimmedTitle) throw new Error('Question title cannot be empty');
+      if (!trimmedPrompt) throw new Error('Question prompt cannot be empty');
+      if (!Number.isFinite(maxScore) || maxScore <= 0) {
+        throw new Error('Max score must be a positive number');
+      }
       const parsed = JSON.parse(rubricText) as unknown;
       if (!Array.isArray(parsed) || parsed.length === 0) {
         throw new Error('Rubric must be a non-empty JSON array');
@@ -887,7 +971,13 @@ function QuestionEditorCard({
         };
       });
       setJsonErr(null);
-      onSave({ title, prompt_md: promptMd, max_score: maxScore, model_answer_md: modelMd, rubric: normalized });
+      onSave({
+        title: trimmedTitle,
+        prompt_md: trimmedPrompt,
+        max_score: maxScore,
+        model_answer_md: modelMd,
+        rubric: normalized,
+      });
     } catch (e) {
       setJsonErr(e instanceof Error ? e.message : 'Invalid JSON');
     }
@@ -971,7 +1061,7 @@ function QuestionEditorCard({
                   ✨ Regenerate with AI
                 </Button>
                 <Button size="sm" onClick={submitSave} disabled={busy}>
-                  {busy ? 'Saving…' : 'Save question'}
+                  {savingThis ? 'Saving…' : 'Save question'}
                 </Button>
               </div>
             </>

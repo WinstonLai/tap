@@ -222,4 +222,49 @@ describe('useActiveTimer', () => {
     h.unmount();
     expect(rpcMock).toHaveBeenCalledWith('pause_timer');
   });
+
+  it('swallows network rejections in pause() and resumes cleanly on hide->show during in-flight heartbeat', async () => {
+    let resolveFirstHb!: (v: { data: { active_seconds: number }; error: null }) => void;
+    const firstHb = new Promise<{ data: { active_seconds: number }; error: null }>((r) => {
+      resolveFirstHb = r;
+    });
+    let hbCount = 0;
+    rpcMock.mockImplementation((fn: string) => {
+      if (fn === 'heartbeat') {
+        hbCount += 1;
+        return hbCount === 1 ? firstHb : Promise.resolve({ data: { active_seconds: 25 }, error: null });
+      }
+      return Promise.reject(new Error('offline'));
+    });
+
+    const h = mountTimer({ initialSeconds: 10 });
+    try {
+      // Tab hides (pause_timer rejects offline) then immediately returns visible while first heartbeat is in flight
+      await act(async () => {
+        setVisibility('hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+      });
+      expect(h.api.isPaused).toBe(true);
+
+      act(() => {
+        setVisibility('visible');
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      await act(async () => {
+        resolveFirstHb({ data: { active_seconds: 15 }, error: null });
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(h.api.isPaused).toBe(false);
+      expect(h.api.activeSeconds).toBe(25);
+      // Direct pause() call must also not throw on rejection
+      await expect(act(async () => h.api.pause())).resolves.toBeUndefined();
+    } finally {
+      h.unmount();
+    }
+  });
 });

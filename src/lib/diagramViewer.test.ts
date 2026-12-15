@@ -105,4 +105,29 @@ describe('diagramViewer helpers', () => {
     expect(Number.isFinite(safe.scrollX)).toBe(true);
     expect(Number.isFinite(safe.scrollY)).toBe(true);
   });
+
+  it('strips SVG data URLs, external file URLs, and __proto__ file keys from diagram scenes', () => {
+    const craftedFiles = JSON.parse(
+      JSON.stringify({
+        svgFile: { id: 'svgFile', mimeType: 'image/svg+xml', dataURL: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' },
+        extFile: { id: 'extFile', mimeType: 'image/png', dataURL: 'https://attacker.example/track.png' },
+        safeFile: { id: 'safeFile', mimeType: 'image/png', dataURL: 'data:image/png;base64,AA==' },
+        __proto__: { id: '__proto__', mimeType: 'image/png', dataURL: 'data:image/png;base64,AA==' },
+      }),
+    ) as Record<string, unknown>;
+
+    const prepared = prepareViewerScene({
+      elements: [
+        { id: 'img-svg', type: 'image', fileId: 'svgFile' },
+        { id: 'img-ext', type: 'image', fileId: 'extFile' },
+        { id: 'img-safe', type: 'image', fileId: 'safeFile' },
+        { id: 'img-proto', type: 'image', fileId: '__proto__' },
+      ],
+      files: craftedFiles,
+    });
+
+    expect(prepared.elements.map((e) => e.id)).toEqual(['img-safe']);
+    expect(Object.keys(prepared.files ?? {})).toEqual(['safeFile']);
+    expect(Object.getPrototypeOf(prepared.files)).toBe(Object.prototype);
+  });
 });

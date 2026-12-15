@@ -57,24 +57,32 @@ export default function ScheduledGate({ onUnlocked }: { onUnlocked: () => void }
     const poll = window.setInterval(() => void sync(), 30_000);
     const tick = window.setInterval(() => {
       setRemaining((r) => {
-        if (r === null || r === 0) return r;
-        if (r === 1) {
-          void sync();
-          return 0;
-        }
+        if (r === null || r <= 0) return r;
         return r - 1;
       });
     }, 1000);
     const onOnline = () => void sync();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void sync();
+    };
     window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       activeRef.current = false;
       window.clearInterval(poll);
       window.clearInterval(tick);
       window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [sync]);
+
+  // Trigger a fresh server-clock check cleanly in an effect (never inside a state updater) when local countdown hits 0
+  useEffect(() => {
+    if (remaining === 0 && !unlockedRef.current) {
+      void sync();
+    }
+  }, [remaining, sync]);
 
   if (!candidate) return null;
 
