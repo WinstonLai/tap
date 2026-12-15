@@ -1,30 +1,57 @@
-import { useEffect, useRef, useState } from 'react';
-import { supabase } from '../../lib/supabase';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { errorMessage, supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
 import { formatDateTimeSgt, formatDuration } from '../../lib/format';
 import CandidateHeader from '../../components/CandidateHeader';
-import { Button } from '../../components/ui';
+import { Alert, Button } from '../../components/ui';
 
 export default function ScheduledGate({ onUnlocked }: { onUnlocked: () => void }) {
   const { candidate, signOut } = useAuth();
   const [remaining, setRemaining] = useState<number | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
   const onUnlockedRef = useRef(onUnlocked);
   onUnlockedRef.current = onUnlocked;
+  const activeRef = useRef(true);
+  const unlockedRef = useRef(false);
 
-  useEffect(() => {
-    let active = true;
-    let unlocked = false;
-    const sync = async () => {
+  const sync = useCallback(async () => {
+    setChecking(true);
+    try {
       const { data, error } = await supabase.rpc('seconds_until_start');
-      if (!active || error || data === null || data === undefined) return;
+      if (!activeRef.current) return;
+      if (error || data === null || data === undefined) {
+        const msg = error ? await errorMessage(error) : 'Unexpected response from server clock.';
+        if (activeRef.current) {
+          setSyncError(msg || 'Could not reach the server to verify the start time.');
+        }
+        return;
+      }
       const secs = Math.max(0, Number(data));
-      if (!Number.isFinite(secs)) return;
+      if (!Number.isFinite(secs)) {
+        if (activeRef.current) {
+          setSyncError('Received an invalid server countdown value. Please try again.');
+        }
+        return;
+      }
+      setSyncError(null);
       setRemaining(secs);
-      if (secs === 0 && !unlocked) {
-        unlocked = true;
+      if (secs === 0 && !unlockedRef.current) {
+        unlockedRef.current = true;
         onUnlockedRef.current();
       }
-    };
+    } catch (err) {
+      if (activeRef.current) {
+        setSyncError((await errorMessage(err)) || 'Network error while checking the server clock.');
+      }
+    } finally {
+      if (activeRef.current) setChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    activeRef.current = true;
+    unlockedRef.current = false;
     void sync();
 
     const poll = window.setInterval(() => void sync(), 30_000);
@@ -38,13 +65,16 @@ export default function ScheduledGate({ onUnlocked }: { onUnlocked: () => void }
         return r - 1;
       });
     }, 1000);
+    const onOnline = () => void sync();
+    window.addEventListener('online', onOnline);
 
     return () => {
-      active = false;
+      activeRef.current = false;
       window.clearInterval(poll);
       window.clearInterval(tick);
+      window.removeEventListener('online', onOnline);
     };
-  }, []);
+  }, [sync]);
 
   if (!candidate) return null;
 
@@ -73,6 +103,20 @@ export default function ScheduledGate({ onUnlocked }: { onUnlocked: () => void }
               {remaining === null ? 'Checking…' : formatDuration(remaining)}
             </p>
           </div>
+          {syncError && (
+            <div className="mt-4 text-left">
+              <Alert tone="amber">
+                Could not verify the server clock ({syncError}). Retrying automatically, or check again now.
+              </Alert>
+            </div>
+          )}
+          {(syncError || remaining === 0) && (
+            <div className="mt-4 flex justify-center">
+              <Button variant="secondary" size="sm" onClick={() => void sync()} disabled={checking}>
+                {checking ? 'Checking…' : 'Check again'}
+              </Button>
+            </div>
+          )}
           <p className="mt-4 text-xs text-slate-500">
             Access closes: {formatDateTimeSgt(candidate.access_expires_at)}
           </p>

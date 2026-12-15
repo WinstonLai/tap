@@ -9,13 +9,17 @@ import { Alert, Badge, Button, Markdown, Spinner } from '../../components/ui';
 import CandidateHeader from '../../components/CandidateHeader';
 
 export default function WelcomePage() {
-  const { candidate, signOut } = useAuth();
+  const { candidate, refreshCandidate, signOut } = useAuth();
   const navigate = useNavigate();
   const [assessment, setAssessment] = useState<Assessment | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    void refreshCandidate();
+  }, [refreshCandidate]);
 
   useEffect(() => {
     if (!candidate) return;
@@ -47,15 +51,35 @@ export default function WelcomePage() {
     if (!assessment?.sample_data_path) return;
     setDownloading(true);
     setError(null);
-    const { data, error: dlErr } = await supabase.storage
-      .from(DATA_BUCKET)
-      .createSignedUrl(assessment.sample_data_path, 600, { download: true });
-    setDownloading(false);
-    if (dlErr || !data) {
-      setError(`Could not prepare the sample data download: ${await errorMessage(dlErr)}`);
-      return;
+    try {
+      const { data, error: dlErr } = await supabase.storage
+        .from(DATA_BUCKET)
+        .createSignedUrl(assessment.sample_data_path, 600, { download: true });
+      if (dlErr || !data) {
+        setError(`Could not prepare the sample data download: ${await errorMessage(dlErr)}`);
+        return;
+      }
+      const res = await fetch(data.signedUrl);
+      if (!res.ok) {
+        setError(`Could not download the sample dataset (HTTP ${res.status}). Please try again or contact the hiring team.`);
+        return;
+      }
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const filename = assessment.sample_data_path.split('/').pop() || 'sample-data.zip';
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = filename;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    } catch (e) {
+      setError(`Could not download the sample dataset: ${await errorMessage(e)}`);
+    } finally {
+      setDownloading(false);
     }
-    window.location.assign(data.signedUrl);
   };
 
   if (!candidate) return null;
