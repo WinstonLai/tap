@@ -52,18 +52,18 @@ describe('buildInvitationEmail', () => {
       assessmentTitle: 'Healthy 365 MVPA Variation',
       cycleName: '2026-Q3',
     });
-    expect(withVariation.body).toContain('\n   Assessment: Healthy 365 MVPA Variation (2026-Q3)\n');
+    expect(withVariation.body).toContain('\nAssessment: Healthy 365 MVPA Variation (2026-Q3)\n');
 
     const noDupCycle = buildInvitationEmail({
       ...base,
       assessmentTitle: 'Healthy 365 MVPA (2026-Q3)',
       cycleName: '2026-Q3',
     });
-    expect(noDupCycle.body).toContain('\n   Assessment: Healthy 365 MVPA (2026-Q3)\n');
+    expect(noDupCycle.body).toContain('\nAssessment: Healthy 365 MVPA (2026-Q3)\n');
 
     const noDataset = buildInvitationEmail({ ...base, hasSampleData: false });
     expect(noDataset.body).not.toContain('sample dataset');
-    expect(noDataset.body).toContain('\n\n   You can save and exit');
+    expect(noDataset.body).toContain('\n\n1.2 Assessment instructions:\nYou can save and exit');
   });
 
   it('derives the spelled-out time allowed from the expiry', () => {
@@ -87,13 +87,14 @@ describe('buildInvitationEmail', () => {
     expect(formatDateTimeSgt('not-a-date')).toBe('—');
   });
 
-  it('spaces out and indents the numbered items so they are easy to read', () => {
+  it('starts every line without leading whitespace and uses clear hierarchical numbering', () => {
     const { body } = buildInvitationEmail({ ...base, hasSampleData: false });
+    expect(body.split('\n').every((line) => !/^[ \t]/.test(line))).toBe(true);
     expect(body).toContain(
-      'we would require you to:\n\n1. Complete a technical assessment online within three days.\n\n   Portal: ',
+      'we would require you to:\n\n1. Complete a technical assessment online within three days.\n\n1.1 Login details:\nPortal: ',
     );
     expect(body).toContain(
-      '\n   Email: johnlim.kang@gmail.com\n   Password: 5PEw-ZbcL-uG9H\n   Access expires: Oct 08, 2026, 05:32 PM SGT\n\n   You can save and exit',
+      '\nEmail: johnlim.kang@gmail.com\nPassword: 5PEw-ZbcL-uG9H\nAccess expires: Oct 08, 2026, 05:32 PM SGT\n\n1.2 Assessment instructions:\nYou can save and exit',
     );
     expect(body).toContain('access expires.\n\n2. Please share');
     expect(body).toContain('submission.\n\nPlease ensure your responses');
@@ -107,10 +108,10 @@ describe('buildInvitationEmail', () => {
     });
     expect(body).toContain('within three days, starting from Wednesday, 7th October 2026, 10:00 AM (Singapore Time).');
     expect(body).toContain(
-      '\n   Access opens: Oct 07, 2026, 10:00 AM SGT\n   Access expires: Oct 10, 2026, 10:00 AM SGT\n',
+      '\nAccess opens: Oct 07, 2026, 10:00 AM SGT\nAccess expires: Oct 10, 2026, 10:00 AM SGT\n',
     );
     expect(body).toContain(
-      'The assessment will only be available from the access opening time above. Once signed in, please download the Healthy 365 sample dataset (.zip) from the welcome page before starting. You can save and exit',
+      '1.2 Assessment instructions:\nThe assessment will only be available from the access opening time above. Once signed in, please download the Healthy 365 sample dataset (.zip) from the welcome page before starting. You can save and exit',
     );
   });
 
@@ -141,6 +142,7 @@ describe('buildInvitationEmail', () => {
     );
     expect(body).not.toContain('shortlisted');
     expect(body).not.toContain('past data engineering');
+    expect(body.split('\n').every((line) => !/^[ \t]/.test(line))).toBe(true);
   });
 
   it('tells a not-yet-open candidate with a new password when the assessment opens', () => {
