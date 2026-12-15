@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { errorMessage, supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
@@ -43,6 +43,7 @@ export default function AssessmentPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [assessmentUnavailable, setAssessmentUnavailable] = useState(false);
+  const [serverExpired, setServerExpired] = useState(false);
   const [recoveredCount, setRecoveredCount] = useState(0);
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -60,13 +61,14 @@ export default function AssessmentPage() {
       candidate.is_active &&
       candidate.status !== 'submitted' &&
       !assessmentUnavailable &&
-      (remainingMs === null || remainingMs > 0),
+      !serverExpired,
   );
 
   // Live countdown to access_expires_at (30s cadence normally, 1s cadence within the final hour)
   useEffect(() => {
     if (!Number.isFinite(expiresAtMs)) return;
     expiryRefreshedRef.current = false;
+    setServerExpired(false);
     setNowMs(Date.now());
     const tickMs = expiresAtMs - Date.now() <= 60 * 60 * 1000 ? 1000 : 30_000;
     const id = window.setInterval(() => {
@@ -80,6 +82,10 @@ export default function AssessmentPage() {
     return () => window.clearInterval(id);
   }, [expiresAtMs, remainingMs !== null && remainingMs <= 60 * 60 * 1000, refreshCandidate]);
 
+  const handleServerSaved = useCallback((questionId: string, updatedAt: string) => {
+    serverUpdatedAtRef.current[questionId] = updatedAt;
+  }, []);
+
   const {
     status: saveStatus,
     errorText: saveError,
@@ -88,7 +94,7 @@ export default function AssessmentPage() {
     enqueue,
     flushAll,
     recoverLocalEdits,
-  } = useAutosave(candidate?.id, candidate?.assessment_id, canEdit);
+  } = useAutosave(candidate?.id, candidate?.assessment_id, canEdit, handleServerSaved);
 
   const { activeSeconds, isPaused, pause } = useActiveTimer({
     enabled: canEdit && !loading,
@@ -97,6 +103,7 @@ export default function AssessmentPage() {
       if (code === 'ASSESSMENT_UNAVAILABLE') {
         setAssessmentUnavailable(true);
       } else {
+        if (code === 'ACCESS_EXPIRED') setServerExpired(true);
         void refreshCandidate();
       }
     },
@@ -263,6 +270,7 @@ export default function AssessmentPage() {
         if (/ASSESSMENT_UNAVAILABLE/i.test(rawMsg)) {
           setAssessmentUnavailable(true);
         } else if (/ACCESS_EXPIRED|ACCESS_NOT_STARTED/i.test(rawMsg)) {
+          if (/ACCESS_EXPIRED/i.test(rawMsg)) setServerExpired(true);
           void refreshCandidate();
         }
         return;
@@ -387,7 +395,7 @@ export default function AssessmentPage() {
               size="sm"
               className="h-8 whitespace-nowrap"
               onClick={handleSaveAndExit}
-              disabled={savingExit}
+              disabled={savingExit || submitting}
             >
               {savingExit ? 'Saving…' : 'Save & exit'}
             </Button>
@@ -395,7 +403,7 @@ export default function AssessmentPage() {
               size="sm"
               className="h-8 whitespace-nowrap"
               onClick={() => setSubmitModalOpen(true)}
-              disabled={hasPermanentError || Boolean(loadError) || questions.length === 0}
+              disabled={hasPermanentError || Boolean(loadError) || questions.length === 0 || savingExit || submitting}
             >
               Review &amp; submit
             </Button>
@@ -613,7 +621,7 @@ export default function AssessmentPage() {
                 ) : (
                   <Button
                     onClick={() => setSubmitModalOpen(true)}
-                    disabled={hasPermanentError || Boolean(loadError) || questions.length === 0}
+                    disabled={hasPermanentError || Boolean(loadError) || questions.length === 0 || savingExit || submitting}
                   >
                     Review &amp; submit →
                   </Button>

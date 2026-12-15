@@ -27,9 +27,13 @@ export function useActiveTimer({
   const lastActivityRef = useRef<number>(Date.now());
   const lastFailedAtRef = useRef<number>(0);
   const isPausedRef = useRef<boolean>(false);
+  const heartbeatOfflineRef = useRef<boolean>(false);
+  const hasActiveHeartbeatRef = useRef<boolean>(false);
   const heartbeatInFlightRef = useRef<boolean>(false);
   const pauseSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
+  const enabledRef = useRef<boolean>(enabled);
+  enabledRef.current = enabled;
   const onUpdateRef = useRef(onCandidateUpdate);
   const onAccessErrorRef = useRef(onAccessError);
   onUpdateRef.current = onCandidateUpdate;
@@ -39,6 +43,11 @@ export function useActiveTimer({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      // Bank active time on SPA unmount (e.g. browser Back button) if a heartbeat session was active
+      if (enabledRef.current && hasActiveHeartbeatRef.current && !isPausedRef.current) {
+        isPausedRef.current = true;
+        void supabase.rpc('pause_timer');
+      }
     };
   }, []);
 
@@ -60,6 +69,7 @@ export function useActiveTimer({
       if (!mountedRef.current) return;
       if (error) {
         lastFailedAtRef.current = Date.now();
+        heartbeatOfflineRef.current = true;
         const msg = String(error.message ?? '');
         if (msg.includes('ACCESS_EXPIRED')) onAccessErrorRef.current?.('ACCESS_EXPIRED');
         if (msg.includes('ACCESS_NOT_STARTED')) onAccessErrorRef.current?.('ACCESS_NOT_STARTED');
@@ -73,6 +83,8 @@ export function useActiveTimer({
       }
       if (data) {
         const c = data as Candidate;
+        heartbeatOfflineRef.current = false;
+        hasActiveHeartbeatRef.current = true;
         setActiveSeconds(c.active_seconds);
         isPausedRef.current = false;
         setIsPaused(false);
@@ -80,6 +92,7 @@ export function useActiveTimer({
       }
     } catch {
       lastFailedAtRef.current = Date.now();
+      heartbeatOfflineRef.current = true;
     } finally {
       heartbeatInFlightRef.current = false;
     }
@@ -123,9 +136,18 @@ export function useActiveTimer({
       }
     };
 
+    const onOnline = () => {
+      if (document.visibilityState === 'visible' && !isPausedRef.current) {
+        lastFailedAtRef.current = 0;
+        lastActivityRef.current = Date.now();
+        void sendHeartbeat();
+      }
+    };
+
     const events = ['keydown', 'mousedown', 'mousemove', 'touchstart', 'scroll'] as const;
     for (const ev of events) window.addEventListener(ev, onActivity, { passive: true });
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
 
     const interval = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
@@ -136,9 +158,14 @@ export function useActiveTimer({
       }
     }, HEARTBEAT_INTERVAL_MS);
 
-    // Local 1s visual tick while active and unpaused
+    // Local 1s visual tick while active, unpaused, and online (stops drifting when heartbeats are failing offline)
     const ticker = window.setInterval(() => {
-      if (!isPausedRef.current && document.visibilityState === 'visible') {
+      if (
+        !isPausedRef.current &&
+        !heartbeatOfflineRef.current &&
+        document.visibilityState === 'visible' &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
         setActiveSeconds((s) => s + 1);
       }
     }, 1000);
@@ -148,6 +175,7 @@ export function useActiveTimer({
       window.clearInterval(ticker);
       for (const ev of events) window.removeEventListener(ev, onActivity);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
     };
   }, [enabled, sendHeartbeat, pause]);
 

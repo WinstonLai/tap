@@ -22,14 +22,19 @@ import { useAutosave } from './useAutosave';
 
 type AutosaveApi = ReturnType<typeof useAutosave>;
 
-function mountAutosave(candidateId: string, assessmentId: string, canEdit = true) {
+function mountAutosave(
+  candidateId: string,
+  assessmentId: string,
+  canEdit = true,
+  onServerSaved?: (questionId: string, updatedAt: string) => void,
+) {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root: Root = createRoot(container);
   let latest!: AutosaveApi;
 
   function Harness() {
-    latest = useAutosave(candidateId, assessmentId, canEdit);
+    latest = useAutosave(candidateId, assessmentId, canEdit, onServerSaved);
     return null;
   }
 
@@ -247,5 +252,71 @@ describe('useAutosave', () => {
     } finally {
       h.unmount();
     }
+  });
+
+  it('preserves permanent-error edits in localStorage across reload and reports server updated_at via onServerSaved', async () => {
+    const key = 'h365_pending_cand-5_assess-1';
+    const savedEvents: Array<[string, string]> = [];
+    upsertMock.mockImplementationOnce(() => ({
+      select: () => ({
+        maybeSingle: async () => ({
+          data: null,
+          error: { code: '23514', message: 'answers_size_limits' },
+        }),
+      }),
+    }));
+
+    const h = mountAutosave('cand-5', 'assess-1', true, (qid, ts) => savedEvents.push([qid, ts]));
+    try {
+      act(() => {
+        h.api.enqueue('B1', { code: 'HUGE_CODE' }, 'main', 50);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(60);
+        await Promise.resolve();
+      });
+
+      expect(h.api.hasPermanentError).toBe(true);
+      // Permanent error must NOT wipe the unsaved edit from localStorage
+      const raw = window.localStorage.getItem(key);
+      expect(raw).toBeTruthy();
+      expect(JSON.parse(raw!)['B1:main'].patch.code).toBe('HUGE_CODE');
+
+      // Fixing the edit clears permanent error, updates server timestamp, and clears localStorage
+      upsertMock.mockImplementationOnce(() => ({
+        select: () => ({
+          maybeSingle: async () => ({
+            data: { updated_at: '2026-10-10T12:34:56Z' },
+            error: null,
+          }),
+        }),
+      }));
+      act(() => {
+        h.api.enqueue('B1', { code: 'SELECT 1' }, 'main', 50);
+      });
+      await act(async () => {
+        await h.api.flushAll();
+      });
+      expect(savedEvents).toEqual([['B1', '2026-10-10T12:34:56Z']]);
+      expect(window.localStorage.getItem(key)).toBeNull();
+    } finally {
+      h.unmount();
+    }
+  });
+
+  it('flushes queued debounced edits on unmount (e.g. browser Back navigation)', async () => {
+    upsertMock.mockResolvedValue({ error: null });
+    const h = mountAutosave('cand-6', 'assess-1', true);
+    act(() => {
+      h.api.enqueue('A1', { code: 'UNMOUNT_FLUSH' }, 'main', 800);
+    });
+    expect(upsertMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.unmount();
+      await Promise.resolve();
+    });
+    expect(upsertMock).toHaveBeenCalledTimes(1);
+    expect(upsertMock.mock.calls[0][0].code).toBe('UNMOUNT_FLUSH');
   });
 });
