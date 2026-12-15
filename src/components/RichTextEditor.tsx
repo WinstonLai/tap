@@ -119,13 +119,59 @@ export default function RichTextEditor({ value, disabled, onChange }: RichTextEd
         </button>
         <button
           type="button"
-          disabled={disabled}
+          disabled={disabled || (active?.table ?? false)}
           aria-pressed={active?.table ?? false}
+          title={active?.table ? 'Cursor is already inside a table' : 'Insert a 3×3 table'}
           onClick={() => !disabled && editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}
           className={btn(active?.table ?? false)}
         >
           + Table
         </button>
+        {active?.table && (
+          <>
+            <span className="mx-0.5 h-4 w-px bg-slate-300" aria-hidden="true" />
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => !disabled && editor.chain().focus().addRowAfter().run()}
+              className={btn(false)}
+            >
+              + Row
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => !disabled && editor.chain().focus().deleteRow().run()}
+              className={btn(false)}
+            >
+              − Row
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => !disabled && editor.chain().focus().addColumnAfter().run()}
+              className={btn(false)}
+            >
+              + Col
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => !disabled && editor.chain().focus().deleteColumn().run()}
+              className={btn(false)}
+            >
+              − Col
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => !disabled && editor.chain().focus().deleteTable().run()}
+              className="rounded px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-40 dark:text-rose-300"
+            >
+              Delete table
+            </button>
+          </>
+        )}
       </div>
       <div className="prose prose-sm max-w-none prose-slate p-3.5 dark:prose-invert prose-pre:bg-code-bg prose-pre:text-code-fg">
         <EditorContent editor={editor} />
