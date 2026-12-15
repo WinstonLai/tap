@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useState, type ReactNode } from 'react';
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { HashRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './lib/auth';
+import { errorMessage, supabase } from './lib/supabase';
 import LoginPage from './pages/LoginPage';
 import WelcomePage from './pages/candidate/WelcomePage';
 import ScheduledGate from './pages/candidate/ScheduledGate';
@@ -27,6 +28,7 @@ function FullPageMessage({ title, body, action }: { title: string; body: string;
 
 export function RequireAdmin({ children }: { children: ReactNode }) {
   const { role, error, refreshRole, signOut } = useAuth();
+  const navigate = useNavigate();
   if (role === 'loading') return <div className="p-8"><Spinner /></div>;
   if (role === 'error') {
     return (
@@ -43,12 +45,25 @@ export function RequireAdmin({ children }: { children: ReactNode }) {
       <FullPageMessage
         title="Admin access required"
         body="Your account does not have administrator permissions."
-        action={<Button variant="secondary" onClick={() => void signOut()}>Sign out</Button>}
+        action={
+          <>
+            {role === 'candidate' && (
+              <Button onClick={() => navigate('/', { replace: true })}>Return to assessment</Button>
+            )}
+            <Button variant="secondary" onClick={() => void signOut()}>Sign out</Button>
+          </>
+        }
       />
     );
   }
   return <>{children}</>;
 }
+
+type ServerGateState = {
+  key: string;
+  state: 'scheduled' | 'open' | 'expired' | 'error';
+  message?: string;
+};
 
 export function RequireCandidate({
   children,
@@ -59,12 +74,104 @@ export function RequireCandidate({
 }) {
   const { role, candidate, error, refreshRole, refreshCandidate, signOut } = useAuth();
   const [serverUnlockedKey, setServerUnlockedKey] = useState<string | null>(null);
+  const [serverGate, setServerGate] = useState<ServerGateState | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const unlockKey = candidate ? `${candidate.id}:${candidate.access_starts_at ?? ''}` : null;
+
+  const isActiveUnsubmitted = Boolean(
+    role === 'candidate' &&
+      candidate &&
+      candidate.is_active &&
+      candidate.status !== 'submitted' &&
+      !allowSubmitted,
+  );
+  const clientExpired = Boolean(
+    isActiveUnsubmitted && candidate && Date.parse(candidate.access_expires_at) <= Date.now(),
+  );
+  const clientBeforeStart = Boolean(
+    isActiveUnsubmitted &&
+      candidate?.access_starts_at &&
+      Date.parse(candidate.access_starts_at) > Date.now(),
+  );
+  const needsExpiryVerify = clientExpired;
+  const needsScheduledVerify = Boolean(
+    isActiveUnsubmitted &&
+      candidate?.access_starts_at &&
+      !clientBeforeStart &&
+      !clientExpired &&
+      serverUnlockedKey !== unlockKey,
+  );
+  const verifyKey = candidate
+    ? needsExpiryVerify
+      ? `exp:${candidate.id}:${candidate.assessment_id}:${candidate.access_expires_at}:${retryNonce}`
+      : needsScheduledVerify
+        ? `start:${candidate.id}:${candidate.access_starts_at}:${retryNonce}`
+        : null
+    : null;
+
+  useEffect(() => {
+    if (!verifyKey || !candidate) return;
+    let active = true;
+
+    (async () => {
+      try {
+        if (verifyKey.startsWith('start:')) {
+          const { data, error: rpcErr } = await supabase.rpc('seconds_until_start');
+          if (!active) return;
+          if (!rpcErr && data !== null && data !== undefined && Number(data) > 0) {
+            setServerGate({ key: verifyKey, state: 'scheduled' });
+          } else {
+            if (!rpcErr && unlockKey) setServerUnlockedKey(unlockKey);
+            setServerGate({ key: verifyKey, state: 'open' });
+          }
+          return;
+        }
+
+        // Verify expiry against server RLS (candidate_has_access()) so a fast client clock cannot
+        // prematurely lock out a candidate whose server window is still open.
+        const { data: assessRow, error: aErr } = await supabase
+          .from('assessments')
+          .select('id')
+          .eq('id', candidate.assessment_id)
+          .maybeSingle();
+        if (!active) return;
+        if (aErr) {
+          setServerGate({ key: verifyKey, state: 'error', message: await errorMessage(aErr) });
+          return;
+        }
+        if (assessRow) {
+          setServerGate({ key: verifyKey, state: 'open' });
+          return;
+        }
+        if (candidate.access_starts_at) {
+          const { data: secs, error: sErr } = await supabase.rpc('seconds_until_start');
+          if (!active) return;
+          if (!sErr && secs !== null && secs !== undefined && Number(secs) > 0) {
+            setServerGate({ key: verifyKey, state: 'scheduled' });
+            return;
+          }
+        }
+        setServerGate({ key: verifyKey, state: 'expired' });
+      } catch (e) {
+        if (!active) return;
+        if (verifyKey.startsWith('exp:')) {
+          setServerGate({ key: verifyKey, state: 'error', message: await errorMessage(e) });
+        } else {
+          setServerGate({ key: verifyKey, state: 'open' });
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [verifyKey, candidate?.id, candidate?.assessment_id, candidate?.access_starts_at, unlockKey]);
 
   const handleScheduledUnlocked = useCallback(() => {
     if (unlockKey) setServerUnlockedKey(unlockKey);
+    if (verifyKey) setServerGate({ key: verifyKey, state: 'open' });
     void refreshCandidate();
-  }, [refreshCandidate, unlockKey]);
+  }, [refreshCandidate, unlockKey, verifyKey]);
 
   if (role === 'loading') return <div className="p-8"><Spinner /></div>;
   if (role === 'error') {
@@ -100,22 +207,45 @@ export function RequireCandidate({
     return <Navigate to="/" replace />;
   }
 
-  if (Date.parse(candidate.access_expires_at) <= Date.now()) {
-    return (
-      <FullPageMessage
-        title="Access expired"
-        body="Your access window for this technical assessment has ended. Please contact the hiring team if you need an extension."
-        action={<Button variant="secondary" onClick={() => void signOut()}>Sign out</Button>}
-      />
-    );
-  }
-
-  if (
-    candidate.access_starts_at &&
-    Date.parse(candidate.access_starts_at) > Date.now() &&
-    serverUnlockedKey !== unlockKey
-  ) {
+  if (needsExpiryVerify) {
+    if (!serverGate || serverGate.key !== verifyKey) {
+      return <div className="p-8"><Spinner label="Checking assessment access…" /></div>;
+    }
+    if (serverGate.state === 'error') {
+      return (
+        <FullPageMessage
+          title="Could not verify your access window"
+          body={serverGate.message || 'Network error while checking assessment access.'}
+          action={
+            <>
+              <Button onClick={() => setRetryNonce((n) => n + 1)}>Retry</Button>
+              <Button variant="secondary" onClick={() => void signOut()}>Sign out</Button>
+            </>
+          }
+        />
+      );
+    }
+    if (serverGate.state === 'scheduled') {
+      return <ScheduledGate onUnlocked={handleScheduledUnlocked} />;
+    }
+    if (serverGate.state === 'expired') {
+      return (
+        <FullPageMessage
+          title="Access expired"
+          body="Your access window for this technical assessment has ended. Please contact the hiring team if you need an extension."
+          action={<Button variant="secondary" onClick={() => void signOut()}>Sign out</Button>}
+        />
+      );
+    }
+  } else if (clientBeforeStart && serverUnlockedKey !== unlockKey) {
     return <ScheduledGate onUnlocked={handleScheduledUnlocked} />;
+  } else if (needsScheduledVerify) {
+    if (!serverGate || serverGate.key !== verifyKey) {
+      return <div className="p-8"><Spinner label="Checking scheduled start time…" /></div>;
+    }
+    if (serverGate.state === 'scheduled') {
+      return <ScheduledGate onUnlocked={handleScheduledUnlocked} />;
+    }
   }
 
   return <>{children}</>;
