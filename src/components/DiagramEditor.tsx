@@ -17,6 +17,7 @@ import {
   findNextTablePosition,
   listCanvasErdTables,
   parseColumnsText,
+  shouldEscapeExitDiagramFullscreen,
   type CanvasErdTable,
   type CrowFootCardinality,
   type ErdColumn,
@@ -368,22 +369,39 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
     return () => window.clearTimeout(fallback);
   }, []);
 
-  // Lock page scroll while full-screen, handle Escape to exit, and refresh Excalidraw viewport offsets.
+  // Lock page scroll while full-screen, handle Escape cleanly (without interrupting Excalidraw edits/tools),
+  // and refresh Excalidraw viewport offsets.
   useEffect(() => {
     if (isFullscreen) {
       const prevOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
       const onKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape' && !tableModalOpen && !linkModalOpen) {
-          setIsFullscreen(false);
+        if (e.key !== 'Escape') return;
+        const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const appState = apiRef.current?.getAppState() as Record<string, unknown> | undefined;
+        const shouldExit = shouldEscapeExitDiagramFullscreen({
+          modalOpen: tableModalOpen || linkModalOpen,
+          hasActiveCardinality: activeCardinality !== null,
+          activeElementTag: activeEl?.tagName ?? null,
+          activeElementEditable: Boolean(activeEl?.isContentEditable),
+          appState: appState ?? null,
+        });
+        if (!shouldExit) {
+          if (activeCardinality !== null && !tableModalOpen && !linkModalOpen) {
+            setActiveCardinality(null);
+          }
+          return;
         }
+        e.preventDefault();
+        setIsFullscreen(false);
       };
-      window.addEventListener('keydown', onKeyDown);
+      // Capture phase so we inspect Excalidraw's appState BEFORE Excalidraw clears selection/tools on Escape.
+      window.addEventListener('keydown', onKeyDown, true);
       const raf = window.requestAnimationFrame(() => {
         apiRef.current?.refresh();
       });
       return () => {
-        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keydown', onKeyDown, true);
         window.cancelAnimationFrame(raf);
         document.body.style.overflow = prevOverflow;
       };
@@ -392,7 +410,7 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
       apiRef.current?.refresh();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [isFullscreen, linkModalOpen, tableModalOpen]);
+  }, [activeCardinality, isFullscreen, linkModalOpen, tableModalOpen]);
 
   const activePreset = activeCardinality ? CROWFOOT_PRESETS.find((p) => p.id === activeCardinality) : null;
 

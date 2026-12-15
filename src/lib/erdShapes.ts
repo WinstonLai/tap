@@ -417,24 +417,140 @@ export function buildErdTableSkeletons(
   return { groupId, containerId, width, height, skeletons };
 }
 
+/** Strips visual table-role prefixes (e.g. `FACT · `, `DIM · `) from an ERD card header label. */
+function normalizeErdHeaderName(rawText: string): string {
+  const firstLine = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) return '';
+  return firstLine.replace(/^(?:FACT|DIM)\s*[·•:\-]\s*/i, '').trim();
+}
+
 /** Finds all active ERD table cards currently placed on the Excalidraw canvas. */
 export function listCanvasErdTables(elements: readonly Record<string, unknown>[]): CanvasErdTable[] {
+  const activeTextById = new Map<string, Record<string, unknown>>();
+  const activeTextByGroup = new Map<string, Record<string, unknown>[]>();
+  for (const el of elements) {
+    if (!el || el.isDeleted || el.type !== 'text') continue;
+    const id = typeof el.id === 'string' ? el.id : '';
+    if (id) activeTextById.set(id, el);
+    if (Array.isArray(el.groupIds)) {
+      for (const gid of el.groupIds) {
+        if (typeof gid !== 'string' || !gid) continue;
+        const list = activeTextByGroup.get(gid);
+        if (list) list.push(el);
+        else activeTextByGroup.set(gid, [el]);
+      }
+    }
+  }
+
   const tables: CanvasErdTable[] = [];
   for (const el of elements) {
     if (!el || el.isDeleted || el.type !== 'rectangle') continue;
     const custom = el.customData as { erdTable?: boolean; tableName?: string; tableKind?: ErdTableKind } | undefined;
     if (!custom?.erdTable || typeof custom.tableName !== 'string') continue;
+
+    const cardId = String(el.id ?? '');
+    const cardY = Number(el.y) || 0;
+    let liveName = '';
+
+    // 1. Direct title-element lookup for un-cloned ERD cards (`<base>-card` -> `<base>-title`)
+    if (cardId.endsWith('-card')) {
+      const titleEl = activeTextById.get(`${cardId.slice(0, -5)}-title`);
+      if (titleEl && typeof titleEl.text === 'string') {
+        liveName = normalizeErdHeaderName(titleEl.text);
+      }
+    }
+
+    // 2. Fallback for duplicated/cloned ERD cards (regenerated IDs, shared groupId): pick the header text in the card's top band
+    if (!liveName && Array.isArray(el.groupIds)) {
+      let bestText: Record<string, unknown> | null = null;
+      let bestY = Number.POSITIVE_INFINITY;
+      for (const gid of el.groupIds) {
+        if (typeof gid !== 'string') continue;
+        for (const textEl of activeTextByGroup.get(gid) ?? []) {
+          const ty = Number(textEl.y);
+          if (!Number.isFinite(ty)) continue;
+          if (ty >= cardY - 12 && ty <= cardY + HEADER_HEIGHT + 12 && ty < bestY) {
+            bestY = ty;
+            bestText = textEl;
+          }
+        }
+      }
+      if (bestText && typeof bestText.text === 'string') {
+        liveName = normalizeErdHeaderName(bestText.text);
+      }
+    }
+
     tables.push({
-      id: String(el.id ?? ''),
-      name: custom.tableName,
+      id: cardId,
+      name: liveName || custom.tableName,
       kind: custom.tableKind ?? 'entity',
       x: Number(el.x) || 0,
-      y: Number(el.y) || 0,
+      y: cardY,
       width: Number(el.width) || 240,
       height: Number(el.height) || 120,
     });
   }
   return tables;
+}
+
+export interface FullscreenEscapeContext {
+  modalOpen: boolean;
+  hasActiveCardinality: boolean;
+  activeElementTag?: string | null;
+  activeElementEditable?: boolean;
+  appState?: {
+    editingTextElement?: unknown;
+    editingLinearElement?: unknown;
+    newElement?: unknown;
+    multiElement?: unknown;
+    openMenu?: unknown;
+    openPopup?: unknown;
+    openDialog?: unknown;
+    openSidebar?: unknown;
+    activeTool?: { type?: string } | null;
+    selectedElementIds?: Record<string, unknown> | null;
+    selectedGroupIds?: Record<string, unknown> | null;
+  } | null;
+}
+
+/**
+ * Determines whether pressing Escape should exit fullscreen diagram mode rather than letting
+ * Excalidraw handle Escape (e.g., finishing text edits, canceling a drawing tool, or deselecting).
+ */
+export function shouldEscapeExitDiagramFullscreen(ctx: FullscreenEscapeContext): boolean {
+  if (ctx.modalOpen || ctx.hasActiveCardinality) return false;
+  const tag = (ctx.activeElementTag ?? '').toUpperCase();
+  if (ctx.activeElementEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    return false;
+  }
+  const s = ctx.appState;
+  if (!s) return true;
+  if (
+    s.editingTextElement ||
+    s.editingLinearElement ||
+    s.newElement ||
+    s.multiElement ||
+    s.openMenu ||
+    s.openPopup ||
+    s.openDialog ||
+    s.openSidebar
+  ) {
+    return false;
+  }
+  const toolType = s.activeTool?.type;
+  if (toolType && toolType !== 'selection' && toolType !== 'hand') {
+    return false;
+  }
+  if (s.selectedElementIds && Object.values(s.selectedElementIds).some(Boolean)) {
+    return false;
+  }
+  if (s.selectedGroupIds && Object.values(s.selectedGroupIds).some(Boolean)) {
+    return false;
+  }
+  return true;
 }
 
 /** Builds a native Crow's Foot Excalidraw arrow connecting two ERD tables edge-to-edge. */
