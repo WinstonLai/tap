@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { DATA_BUCKET, errorMessage, supabase } from '../../lib/supabase';
+import { withCodeEditorGuideline } from '../../lib/candidateInstructions';
 import type { AnswerKey, Assessment, GenerationLog, Question, RubricItem } from '../../lib/types';
 import {
   HEALTHY365_MODULES,
@@ -682,7 +683,7 @@ export default function AssessmentDetailPage() {
               </div>
             </div>
           ) : (
-            <Markdown md={assessment.intro_md} />
+            <Markdown md={withCodeEditorGuideline(assessment.intro_md)} />
           )}
         </section>
 

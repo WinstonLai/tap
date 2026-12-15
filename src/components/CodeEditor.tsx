@@ -35,8 +35,13 @@ export default function CodeEditor({
 
   return (
     <div className="overflow-hidden rounded-lg border border-slate-300 bg-surface">
-      <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-1.5">
-        <span className="text-xs font-medium text-slate-500">Code editor</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="text-xs font-medium text-slate-500">Code editor</span>
+          <span className="text-xs text-slate-500">
+            · No runtime execution — test in Databricks Free Edition and paste confirmed code here
+          </span>
+        </div>
         <div className="flex items-center gap-1">
           {(['sql', 'pyspark'] as const).map((lang) => (
             <button

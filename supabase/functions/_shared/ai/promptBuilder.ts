@@ -252,7 +252,7 @@ Return STRICT JSON with this exact top-level shape:
 {
   "assessment_info": {
     "title": "Healthy 365 Data Engineering Assessment — <short variation title>",
-    "intro_md": "## Scenario\\n... (explain the Healthy 365 context, candidate expectations, time guidance, and high-level list of provided CSVs without revealing planted anomalies)"
+    "intro_md": "## Scenario\\n... (explain the Healthy 365 context, candidate expectations, time guidance, high-level list of provided CSVs without revealing planted anomalies, and a guideline noting that the web portal code editor does not support runtime execution and encouraging candidates to set up Databricks Free Edition to run and test their SQL/PySpark code before pasting confirmed code into the portal)"
   },
   "sections": {
     "A": "Section A: Data Exploration & Quality",

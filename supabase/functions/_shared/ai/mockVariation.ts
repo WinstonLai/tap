@@ -33,7 +33,7 @@ export function buildMockVariationPayload(params: {
   return {
     assessment_info: {
       title: `Healthy 365 Assessment (${params.cycleName}) — ${params.variationTheme}`,
-      intro_md: `## Overview\n\nWelcome to the **${params.cycleName}** technical assessment anchored on Singapore's **Healthy 365** digital health ecosystem (${params.difficulty} level, variation seed #${params.seed}).\n\n## Sample Dataset\n\nDownload the sample data ZIP to inspect the following CSV tables and \`DATA_DICTIONARY.md\`:\n\n${tableList}\n\n## Instructions\n\n- Answer all 13 questions across Sections A–D (100 marks total).\n- Use the code editor for SQL/PySpark questions and the diagram canvas for ERD/Star Schema questions.\n- Your answers autosave and only active time is tracked.`,
+      intro_md: `## Overview\n\nWelcome to the **${params.cycleName}** technical assessment anchored on Singapore's **Healthy 365** digital health ecosystem (${params.difficulty} level, variation seed #${params.seed}).\n\n## Sample Dataset\n\nDownload the sample data ZIP to inspect the following CSV tables and \`DATA_DICTIONARY.md\`:\n\n${tableList}\n\n## Instructions\n\n- Answer all 13 questions across Sections A–D (100 marks total).\n- Use the code editor for SQL/PySpark questions and the diagram canvas for ERD/Star Schema questions.\n- The code editor in this web portal does not support runtime execution. You are encouraged to set up **Databricks Free Edition** to run and test your SQL/PySpark code, and only paste your confirmed code into this web portal.\n- Your answers autosave and only active time is tracked.`,
     },
     sections: {
       A: 'Section A: Data Exploration & Quality',

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { DATA_BUCKET, errorMessage, supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
 import { formatDateTimeSgt, formatDuration } from '../../lib/format';
+import { withCodeEditorGuideline } from '../../lib/candidateInstructions';
 import type { Assessment, Question } from '../../lib/types';
 import { Alert, Badge, Button, Markdown, Spinner } from '../../components/ui';
 import CandidateHeader from '../../components/CandidateHeader';
@@ -89,7 +90,7 @@ export default function WelcomePage() {
                 <Badge tone="sky">Healthy 365 Data Engineering</Badge>
               </div>
               <h1 className="mb-4 text-2xl font-bold text-slate-800">{assessment.title}</h1>
-              <Markdown md={assessment.intro_md} />
+              <Markdown md={withCodeEditorGuideline(assessment.intro_md)} />
             </>
           )}
         </section>
