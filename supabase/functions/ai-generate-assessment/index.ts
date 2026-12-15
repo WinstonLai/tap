@@ -194,9 +194,6 @@ Deno.serve(async (req) => {
           seed,
           customInstructions,
         });
-        console.log(
-          `[ai-generate] regenerate_question start provider=${resolved.provider} model=${model} questionId=${questionId}`,
-        );
         const llmRes = await callLlmJson(
           {
             provider: resolved.provider,
@@ -377,7 +374,8 @@ Deno.serve(async (req) => {
         const resolved = resolveProvider(body.provider ? String(body.provider) : undefined);
         const model = body.model ? String(body.model).trim() : resolved.model;
 
-        const modules = [...new Set((assessment.domain_modules ?? []).map(String).filter(isHealthy365ModuleId))];
+        const rawModules: string[] = Array.isArray(assessment.domain_modules) ? assessment.domain_modules.map(String) : [];
+        const modules = [...new Set(rawModules.filter(isHealthy365ModuleId))];
         const existingQuestion: GeneratedQuestion = {
           id: qRow.id,
           section: qRow.section,
@@ -514,7 +512,8 @@ Deno.serve(async (req) => {
         }
 
         const seed = parseInt4Seed(body.seed);
-        const modules = [...new Set((assessment.domain_modules ?? []).map(String).filter(isHealthy365ModuleId))];
+        const rawModules: string[] = Array.isArray(assessment.domain_modules) ? assessment.domain_modules.map(String) : [];
+        const modules = [...new Set(rawModules.filter(isHealthy365ModuleId))];
         const datasetSpec = resolveDatasetSpec(logRow?.dataset_spec, modules);
 
         const synthesized = synthesizeHealthy365Dataset(datasetSpec, seed, assessment.title);
