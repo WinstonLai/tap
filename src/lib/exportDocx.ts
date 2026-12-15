@@ -16,6 +16,7 @@ import { marked, type Token, type Tokens } from 'marked';
 import type { JSONContent } from '@tiptap/react';
 import type { Answer, AnswerKey, Assessment, Candidate, Mark, Question } from './types';
 import { elapsedSeconds, formatDateTime, formatDuration } from './format';
+import { hasDiagramContent } from './diagramScene';
 import { effectiveScore, sectionTotals } from './marking';
 import { rankSummary } from './summary';
 
@@ -57,6 +58,8 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array | null {
 }
 
 const MAX_CODE_LINES = 1_500;
+const MAX_DOCX_BLOCKS = 4_000;
+const MAX_TOTAL_CODE_LINES = 3_000;
 
 function readPngDimensions(bytes: Uint8Array): { width: number; height: number } | null {
   // PNG IHDR chunk: bytes 12..15 = 'IHDR', bytes 16..19 = width, bytes 20..23 = height (big-endian)
@@ -79,9 +82,10 @@ function fitImageDimensions(bytes: Uint8Array, maxW = 540, maxH = 380): { width:
   };
 }
 
-function codeLinesToParagraphs(code: string): Paragraph[] {
+function codeLinesToParagraphs(code: string, maxLines = MAX_CODE_LINES): Paragraph[] {
   const lines = code.split('\n');
-  const capped = lines.slice(0, MAX_CODE_LINES);
+  const limit = Math.max(0, Math.min(MAX_CODE_LINES, maxLines));
+  const capped = lines.slice(0, limit);
   const out = capped.map(
     (line) =>
       new Paragraph({
@@ -90,12 +94,12 @@ function codeLinesToParagraphs(code: string): Paragraph[] {
         spacing: { before: 0, after: 20 },
       }),
   );
-  if (lines.length > MAX_CODE_LINES) {
+  if (lines.length > limit) {
     out.push(
       new Paragraph({
         children: [
           new TextRun({
-            text: `… (${lines.length - MAX_CODE_LINES} additional line(s) truncated in Word export)`,
+            text: `… (${lines.length - limit} additional line(s) truncated in Word export)`,
             italics: true,
             size: 18,
           }),
@@ -179,6 +183,19 @@ const MAX_TIPTAP_DEPTH = 40;
 function tiptapToBlocks(doc: JSONContent | null | undefined): (Paragraph | Table)[] {
   if (!doc || typeof doc !== 'object' || !Array.isArray(doc.content)) return [];
   const out: (Paragraph | Table)[] = [];
+  let blockCount = 0;
+  let codeLinesUsed = 0;
+  let truncated = false;
+
+  const pushBlock = (target: (Paragraph | Table)[], block: Paragraph | Table): boolean => {
+    if (blockCount >= MAX_DOCX_BLOCKS) {
+      truncated = true;
+      return false;
+    }
+    blockCount += 1;
+    target.push(block);
+    return true;
+  };
 
   const runsFromInline = (nodes?: unknown): TextRun[] => {
     const runs: TextRun[] = [];
@@ -211,36 +228,62 @@ function tiptapToBlocks(doc: JSONContent | null | undefined): (Paragraph | Table
     return runs;
   };
 
-  const renderList = (listNode: JSONContent, listLevel: number, depth: number) => {
-    if (depth > MAX_TIPTAP_DEPTH || !Array.isArray(listNode.content)) return;
+  const renderList = (
+    listNode: JSONContent,
+    listLevel: number,
+    depth: number,
+    target: (Paragraph | Table)[],
+    allowTables: boolean,
+  ) => {
+    if (depth > MAX_TIPTAP_DEPTH || blockCount >= MAX_DOCX_BLOCKS || !Array.isArray(listNode.content)) return;
     const clampedLevel = Math.min(4, Math.max(0, listLevel));
+    const isOrdered = listNode.type === 'orderedList';
+    let itemNum = Number(listNode.attrs?.start) || 1;
     for (const rawLi of listNode.content) {
+      if (blockCount >= MAX_DOCX_BLOCKS) {
+        truncated = true;
+        return;
+      }
       if (!rawLi || typeof rawLi !== 'object') continue;
       const li = rawLi as JSONContent;
       const liChildren = Array.isArray(li.content) ? li.content : [];
+      let firstPara = true;
       for (const child of liChildren) {
+        if (blockCount >= MAX_DOCX_BLOCKS) {
+          truncated = true;
+          return;
+        }
         if (!child || typeof child !== 'object') continue;
         if (child.type === 'paragraph') {
           const runs = runsFromInline(child.content);
-          out.push(
+          const prefix = isOrdered && firstPara ? [new TextRun({ text: `${itemNum}. `, bold: false })] : [];
+          firstPara = false;
+          pushBlock(
+            target,
             new Paragraph({
-              children: runs.length ? runs : [new TextRun('')],
-              bullet: { level: clampedLevel },
+              children: [...prefix, ...(runs.length ? runs : [new TextRun('')])],
+              ...(isOrdered ? { indent: { left: 360 * (clampedLevel + 1) } } : { bullet: { level: clampedLevel } }),
               spacing: { after: 40 },
             }),
           );
         } else if (child.type === 'bulletList' || child.type === 'orderedList') {
-          renderList(child, listLevel + 1, depth + 1);
+          renderList(child, listLevel + 1, depth + 1, target, allowTables);
         } else {
-          walk(child, depth + 1);
+          walk(child, depth + 1, target, allowTables);
         }
       }
+      itemNum += 1;
     }
   };
 
-  const renderTable = (tableNode: JSONContent) => {
+  const renderTable = (tableNode: JSONContent, depth: number, target: (Paragraph | Table)[]) => {
+    if (depth > MAX_TIPTAP_DEPTH || blockCount >= MAX_DOCX_BLOCKS) return;
     const rows: TableRow[] = [];
     for (const rawRow of Array.isArray(tableNode.content) ? tableNode.content : []) {
+      if (blockCount >= MAX_DOCX_BLOCKS) {
+        truncated = true;
+        break;
+      }
       if (!rawRow || typeof rawRow !== 'object') continue;
       const rowNode = rawRow as JSONContent;
       if (rowNode.type !== 'tableRow' || !Array.isArray(rowNode.content)) continue;
@@ -249,17 +292,11 @@ function tiptapToBlocks(doc: JSONContent | null | undefined): (Paragraph | Table
         if (!rawCell || typeof rawCell !== 'object') continue;
         const cellNode = rawCell as JSONContent;
         const isHeader = cellNode.type === 'tableHeader';
-        const cellParas: Paragraph[] = [];
-        for (const p of Array.isArray(cellNode.content) ? cellNode.content : []) {
-          if (p && typeof p === 'object' && p.type === 'paragraph') {
-            const runs = runsFromInline(p.content);
-            cellParas.push(
-              new Paragraph({
-                children: runs.length ? runs : [new TextRun('')],
-              }),
-            );
-          }
+        const cellBlocks: (Paragraph | Table)[] = [];
+        for (const child of Array.isArray(cellNode.content) ? cellNode.content : []) {
+          walk(child, depth + 1, cellBlocks, false);
         }
+        const cellParas = cellBlocks.filter((b): b is Paragraph => b instanceof Paragraph);
         cells.push(
           new TableCell({
             ...(isHeader ? { shading: { type: ShadingType.CLEAR, fill: 'E2E8F0' } } : {}),
@@ -270,34 +307,71 @@ function tiptapToBlocks(doc: JSONContent | null | undefined): (Paragraph | Table
       if (cells.length) rows.push(new TableRow({ children: cells }));
     }
     if (rows.length) {
-      out.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows }));
+      pushBlock(target, new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows }));
     }
   };
 
-  const walk = (rawNode: unknown, depth: number) => {
+  const walk = (rawNode: unknown, depth: number, target: (Paragraph | Table)[], allowTables: boolean) => {
     if (!rawNode || typeof rawNode !== 'object' || depth > MAX_TIPTAP_DEPTH) return;
+    if (blockCount >= MAX_DOCX_BLOCKS) {
+      truncated = true;
+      return;
+    }
     const node = rawNode as JSONContent;
-    if (node.type === 'paragraph') {
+    if (node.type === 'text' && typeof node.text === 'string' && node.text.trim()) {
+      const runs = runsFromInline([node]);
+      pushBlock(target, new Paragraph({ children: runs, spacing: { after: 80 } }));
+    } else if (node.type === 'paragraph') {
       const runs = runsFromInline(node.content);
-      out.push(new Paragraph({ children: runs.length ? runs : [new TextRun('')], spacing: { after: 80 } }));
+      pushBlock(target, new Paragraph({ children: runs.length ? runs : [new TextRun('')], spacing: { after: 80 } }));
     } else if (node.type === 'heading') {
       const runs = runsFromInline(node.content);
-      out.push(new Paragraph({ children: runs, heading: HeadingLevel.HEADING_4, spacing: { before: 100, after: 40 } }));
+      pushBlock(target, new Paragraph({ children: runs, heading: HeadingLevel.HEADING_4, spacing: { before: 100, after: 40 } }));
     } else if (node.type === 'codeBlock') {
       const text = Array.isArray(node.content)
         ? node.content.map((c) => (c && typeof c === 'object' && typeof c.text === 'string' ? c.text : '')).join('')
         : '';
-      out.push(...codeLinesToParagraphs(text));
+      const remainingLines = Math.max(0, MAX_TOTAL_CODE_LINES - codeLinesUsed);
+      const paras = codeLinesToParagraphs(text, remainingLines);
+      codeLinesUsed += Math.min(text.split('\n').length, remainingLines);
+      for (const p of paras) {
+        if (!pushBlock(target, p)) break;
+      }
     } else if (node.type === 'bulletList' || node.type === 'orderedList') {
-      renderList(node, 0, depth + 1);
-    } else if (node.type === 'table') {
-      renderTable(node);
+      renderList(node, 0, depth + 1, target, allowTables);
+    } else if (node.type === 'table' && allowTables) {
+      renderTable(node, depth + 1, target);
     } else if (Array.isArray(node.content)) {
-      for (const c of node.content) walk(c, depth + 1);
+      for (const c of node.content) {
+        if (blockCount >= MAX_DOCX_BLOCKS) {
+          truncated = true;
+          break;
+        }
+        walk(c, depth + 1, target, allowTables);
+      }
     }
   };
 
-  for (const child of doc.content) walk(child, 0);
+  for (const child of doc.content) {
+    if (blockCount >= MAX_DOCX_BLOCKS) {
+      truncated = true;
+      break;
+    }
+    walk(child, 0, out, true);
+  }
+  if (truncated) {
+    out.push(
+      new Paragraph({
+        children: [
+          new TextRun({
+            text: '… (additional content truncated in Word export to stay within document safety limits)',
+            italics: true,
+            size: 18,
+          }),
+        ],
+      }),
+    );
+  }
   return out;
 }
 
@@ -416,6 +490,7 @@ export async function buildCandidateReportBlob(
 
     // Never fall back to untrusted candidate-stored `ans.diagram_png`; use only reviewer-rendered PNGs
     const diagramUrl = options.renderedDiagrams?.[q.id] ?? null;
+    const hasDiagram = hasDiagramContent(ans?.diagram_scene);
     if (diagramUrl) {
       const pngBytes = dataUrlToUint8Array(diagramUrl);
       if (pngBytes) {
@@ -432,12 +507,24 @@ export async function buildCandidateReportBlob(
           }),
         );
       }
+    } else if (hasDiagram) {
+      children.push(
+        new Paragraph({
+          children: [
+            new TextRun({
+              text: '(Diagram present — preview image could not be rendered in Word export; inspect in Review Portal.)',
+              italics: true,
+            }),
+          ],
+          spacing: { before: 80, after: 80 },
+        }),
+      );
     }
 
     const textBlocks = tiptapToBlocks(ans?.rich_text_json);
     if (textBlocks.length) {
       children.push(...textBlocks);
-    } else if (!ans?.code?.trim() && !diagramUrl) {
+    } else if (!ans?.code?.trim() && !diagramUrl && !hasDiagram) {
       children.push(new Paragraph({ children: [new TextRun({ text: '(No answer provided)', italics: true })] }));
     }
 
@@ -535,7 +622,9 @@ export async function buildSummaryReportBlob(
               `${r.cycleName} — ${r.assessmentTitle}`,
               r.candidate.status,
               ...sectionCodes.map((s) => (r.sectionScores[s] === null ? '—' : String(r.sectionScores[s]))),
-              r.hasMarks && r.total !== null ? `${r.total}/${r.maxTotal}` : 'not marked',
+              r.hasMarks && r.total !== null
+                ? `${r.total}/${r.maxTotal}${r.hasCompleteMarks ? '' : ' (partial)'}`
+                : 'not marked',
               formatDuration(r.candidate.active_seconds),
               r.elapsed !== null ? formatDuration(r.elapsed) : '—',
             ].map((val) => new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: val, size: 18 })] })] })),

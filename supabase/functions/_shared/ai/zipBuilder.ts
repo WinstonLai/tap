@@ -50,16 +50,23 @@ function validateEntryFilename(filename: string, seen: Set<string>): void {
   if (!filename || typeof filename !== 'string') {
     throw new RangeError('ZIP entry filename must be a non-empty string');
   }
-  if (filename.startsWith('/') || filename.startsWith('\\') || filename.includes('\\') || filename.includes('\0')) {
+  if (
+    filename.startsWith('/') ||
+    filename.startsWith('\\') ||
+    /^[A-Za-z]:/.test(filename) ||
+    filename.includes('\\') ||
+    /[\x00-\x1f]/.test(filename)
+  ) {
     throw new RangeError(`Unsafe ZIP entry filename "${filename}"`);
   }
   if (filename.split('/').some((seg) => seg === '' || seg === '..' || seg === '.')) {
     throw new RangeError(`Invalid relative path in ZIP entry filename "${filename}"`);
   }
-  if (seen.has(filename)) {
+  const normalized = filename.toLowerCase();
+  if (seen.has(normalized)) {
     throw new RangeError(`Duplicate ZIP entry filename "${filename}"`);
   }
-  seen.add(filename);
+  seen.add(normalized);
 }
 
 export async function buildZip(entries: ZipEntryInput[]): Promise<Uint8Array> {
@@ -133,6 +140,9 @@ export async function buildZip(entries: ZipEntryInput[]): Promise<Uint8Array> {
   }
 
   const centralSize = centralParts.reduce((s, c) => s + c.length, 0);
+  if (offset > MAX_UINT32 || centralSize > MAX_UINT32) {
+    throw new RangeError('ZIP32 archive central directory offset/size limit exceeded');
+  }
   const eocd = new Uint8Array(22);
   const ev = new DataView(eocd.buffer);
   ev.setUint32(0, 0x06054b50, true);

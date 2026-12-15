@@ -12,16 +12,27 @@ export interface SummaryRow {
   total: number | null;
   maxTotal: number;
   hasMarks: boolean;
+  hasCompleteMarks: boolean;
   elapsed: number | null;
+}
+
+function isScoredMark(m: Mark | undefined): boolean {
+  if (!m) return false;
+  return (
+    (m.final_score !== null && m.final_score !== undefined) ||
+    (m.auto_score !== null && m.auto_score !== undefined)
+  );
 }
 
 /**
  * Competition ranking of candidates:
- * - Only candidates with status === 'submitted' AND at least one mark row receive a rank (ties share a rank).
+ * - Only candidates with status === 'submitted' AND complete numeric marks (every question has an
+ *   auto_score or final_score) receive a rank (ties share a rank). Comment-only or partial marks
+ *   never trigger a misleading competition rank with `0` for unmarked questions.
  * - Ranks are only computed when all candidates belong to a single assessment variation; across multiple
  *   variations (`isCrossVariation === true`), `rank` is suppressed (`null`) because variations are not directly comparable.
  * - Ties are ordered by tamper-resistant server-stamped `elapsed` time first, then `active_seconds`, then name/email.
- * - Unranked candidates (in progress, not started, or unmarked submitted) follow sorted by name/email.
+ * - Unranked candidates (in progress, not started, or unmarked/partially marked submitted) follow sorted by name/email.
  */
 export function rankSummary(
   candidates: Candidate[],
@@ -43,7 +54,12 @@ export function rankSummary(
   const rawRows: SummaryRow[] = candidates.map((c) => {
     const qs = questionsByAssessment[c.assessment_id] ?? [];
     const cMarks = marksByCandidate[c.id] ?? {};
-    const hasMarks = Object.keys(cMarks).length > 0;
+    const scoredCount =
+      qs.length > 0
+        ? qs.filter((q) => isScoredMark(cMarks[q.id])).length
+        : Object.values(cMarks).filter(isScoredMark).length;
+    const hasMarks = scoredCount > 0;
+    const hasCompleteMarks = qs.length > 0 ? scoredCount === qs.length : scoredCount > 0;
     const assessment = assessmentsById[c.assessment_id];
     const maxTotal = qs.reduce((s, q) => s + Number(q.max_score), 0) || Number(assessment?.total_marks ?? 100);
 
@@ -71,6 +87,7 @@ export function rankSummary(
       total,
       maxTotal,
       hasMarks,
+      hasCompleteMarks,
       elapsed: elapsedSeconds(c.started_at, c.submitted_at),
     };
   });
@@ -82,7 +99,7 @@ export function rankSummary(
     (a.candidate.full_name || a.candidate.email).localeCompare(b.candidate.full_name || b.candidate.email);
 
   const scoredSubmitted = rawRows
-    .filter((r) => r.candidate.status === 'submitted' && r.hasMarks && r.total !== null)
+    .filter((r) => r.candidate.status === 'submitted' && r.hasCompleteMarks && r.total !== null)
     .sort(tieBreak);
 
   if (!isCrossVariation) {
@@ -138,7 +155,7 @@ export function buildSummaryCsv(
     r.assessmentTitle,
     r.candidate.status,
     ...sectionCodes.map((s) => (r.sectionScores[s] === null ? '' : r.sectionScores[s])),
-    r.hasMarks && r.total !== null ? r.total : 'not marked',
+    r.hasMarks && r.total !== null ? (r.hasCompleteMarks ? r.total : `${r.total} (partial)`) : 'not marked',
     r.maxTotal,
     formatDuration(r.candidate.active_seconds),
     r.elapsed !== null ? formatDuration(r.elapsed) : '—',

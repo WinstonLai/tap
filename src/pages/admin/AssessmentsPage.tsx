@@ -196,7 +196,11 @@ export default function AssessmentsPage() {
       navigate(`/admin/assessments/${created.id}`);
     } catch (e) {
       if (createdId) {
-        await supabase.from('assessments').delete().eq('id', createdId);
+        try {
+          await supabase.from('assessments').delete().eq('id', createdId);
+        } catch {
+          // Best-effort rollback: never mask the primary clone error
+        }
       }
       setError(await errorMessage(e));
     } finally {

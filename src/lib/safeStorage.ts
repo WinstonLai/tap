@@ -22,4 +22,21 @@ export const safeStorage = {
       // ignore
     }
   },
+  keysWithPrefix(prefix: string): string[] {
+    try {
+      const out: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith(prefix)) out.push(k);
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  },
+  removeByPrefix(prefix: string): void {
+    for (const k of this.keysWithPrefix(prefix)) {
+      this.removeItem(k);
+    }
+  },
 };

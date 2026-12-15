@@ -133,4 +133,59 @@ describe('marking', () => {
     expect(effectiveScore(marks.A1)).toBe(8.5);
     expect(sectionTotals(questions, marks).total).toBe(8.5);
   });
+
+  it('blocks invisible keyword stuffing beyond Tiptap depth 40 and white/transparent diagram stroke colors', () => {
+    let deep: Record<string, unknown> = {
+      type: 'paragraph',
+      content: [{ type: 'text', text: 'secret_pdpa_keyword' }],
+    };
+    for (let i = 0; i < 45; i++) {
+      deep = { type: 'blockquote', content: [deep] };
+    }
+    const stuffed = {
+      rich_text_json: {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Visible prose only.' }] },
+          deep,
+        ],
+      },
+      code: null,
+      diagram_scene: null,
+    };
+    const rubric: RubricItem[] = [
+      { id: '1', label: 'PDPA', points: 10, patterns: ['secret_pdpa_keyword'], match: 'any', source: 'text' },
+    ];
+    expect(richTextToPlain(stuffed.rich_text_json)).not.toContain('secret_pdpa_keyword');
+    expect(scoreAnswer(stuffed, rubric, 10, 'rich_text').score).toBe(0);
+
+    const invisibleColors = ['#ffffff', '#fff', '#fefefe', 'white', 'rgba(0, 0, 0, 0)', '#00000000', 'hsl(0, 0%, 100%)'];
+    const spoofedDiagram = {
+      elements: [
+        ...invisibleColors.map((strokeColor, idx) => ({
+          type: 'text',
+          text: `hidden_kw_${idx}`,
+          opacity: 100,
+          fontSize: 16,
+          width: 100,
+          height: 20,
+          strokeColor,
+        })),
+        {
+          type: 'text',
+          text: 'visible_dim_user',
+          opacity: 100,
+          fontSize: 16,
+          width: 100,
+          height: 20,
+          strokeColor: '#1e1e1e',
+        },
+      ],
+    };
+    const extracted = extractDiagramText(spoofedDiagram);
+    expect(extracted).toContain('visible_dim_user');
+    for (let i = 0; i < invisibleColors.length; i++) {
+      expect(extracted).not.toContain(`hidden_kw_${i}`);
+    }
+  });
 });

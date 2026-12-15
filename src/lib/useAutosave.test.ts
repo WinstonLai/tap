@@ -255,7 +255,7 @@ describe('useAutosave', () => {
   });
 
   it('preserves permanent-error edits in localStorage across reload and reports server updated_at via onServerSaved', async () => {
-    const key = 'h365_pending_cand-5_assess-1';
+    const key = 'h365_pending_cand-5_assess-1__B1:main';
     const savedEvents: Array<[string, string]> = [];
     upsertMock.mockImplementationOnce(() => ({
       select: () => ({
@@ -280,7 +280,7 @@ describe('useAutosave', () => {
       // Permanent error must NOT wipe the unsaved edit from localStorage
       const raw = window.localStorage.getItem(key);
       expect(raw).toBeTruthy();
-      expect(JSON.parse(raw!)['B1:main'].patch.code).toBe('HUGE_CODE');
+      expect(JSON.parse(raw!).patch.code).toBe('HUGE_CODE');
 
       // Fixing the edit clears permanent error, updates server timestamp, and clears localStorage
       upsertMock.mockImplementationOnce(() => ({
@@ -318,5 +318,116 @@ describe('useAutosave', () => {
     });
     expect(upsertMock).toHaveBeenCalledTimes(1);
     expect(upsertMock.mock.calls[0][0].code).toBe('UNMOUNT_FLUSH');
+  });
+
+  it('preserves unsynced diagram edits on reload even after main channel saves and advances updated_at', async () => {
+    vi.setSystemTime(new Date('2026-10-10T10:00:00Z'));
+    upsertMock.mockImplementation((row: Record<string, unknown>) => {
+      if ('diagram_scene' in row) {
+        return {
+          select: () => ({
+            maybeSingle: async () => ({ data: null, error: { code: '23514', message: 'answers_total_size_limit' } }),
+          }),
+        };
+      }
+      return {
+        select: () => ({
+          maybeSingle: async () => ({ data: { updated_at: '2026-10-10T10:02:00Z' }, error: null }),
+        }),
+      };
+    });
+
+    const h = mountAutosave('cand-7', 'assess-1', true);
+    try {
+      act(() => {
+        h.api.enqueue('B1', { diagram_scene: { elements: [{ id: 'd1' }] } }, 'diagram', 50, '2026-10-10T09:59:00Z');
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(60);
+        await Promise.resolve();
+      });
+      expect(h.api.hasPermanentError).toBe(true);
+
+      // Advance clock 2 minutes and save main channel -> server updated_at becomes 10:02:00Z
+      vi.setSystemTime(new Date('2026-10-10T10:02:00Z'));
+      act(() => {
+        h.api.enqueue('B1', { code: 'SELECT 1' }, 'main', 50, '2026-10-10T09:59:00Z');
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(60);
+        await Promise.resolve();
+      });
+    } finally {
+      h.unmount();
+    }
+
+    // Reload: server row has updated_at = 10:02:00Z, diagram still must recover!
+    upsertMock.mockResolvedValue({ error: null });
+    const h2 = mountAutosave('cand-7', 'assess-1', true);
+    try {
+      let rec!: { merged: Record<string, Answer>; recoveredCount: number };
+      act(() => {
+        rec = h2.api.recoverLocalEdits({
+          B1: {
+            candidate_id: 'cand-7',
+            assessment_id: 'assess-1',
+            question_id: 'B1',
+            rich_text_json: null,
+            rich_text_html: null,
+            rich_text_plain: null,
+            code: 'SELECT 1',
+            code_language: 'sql',
+            diagram_scene: null,
+            diagram_png: null,
+            updated_at: '2026-10-10T10:02:00Z',
+          },
+        });
+      });
+      expect(rec.recoveredCount).toBe(1);
+      expect(rec.merged.B1.diagram_scene).toEqual({ elements: [{ id: 'd1' }] });
+    } finally {
+      h2.unmount();
+    }
+  });
+
+  it('does not orphan a newer valid edit when an older in-flight request fails permanently during flushAll()', async () => {
+    let resolveHuge!: (val: { error: { status: number; message: string } }) => void;
+    const hugePromise = new Promise<{ error: { status: number; message: string } }>((r) => {
+      resolveHuge = r;
+    });
+    upsertMock.mockReturnValueOnce(hugePromise).mockResolvedValueOnce({ error: null });
+
+    const h = mountAutosave('cand-8', 'assess-1', true);
+    try {
+      act(() => {
+        h.api.enqueue('B1', { diagram_scene: { elements: [{ id: 'huge' }] } }, 'diagram', 50);
+      });
+      act(() => {
+        vi.advanceTimersByTime(60);
+      });
+      expect(upsertMock).toHaveBeenCalledTimes(1);
+
+      // Candidate shrinks the diagram while huge upload is still in flight
+      vi.advanceTimersByTime(10);
+      act(() => {
+        h.api.enqueue('B1', { diagram_scene: { elements: [{ id: 'small' }] } }, 'diagram', 800);
+      });
+
+      // Candidate clicks Submit -> flushAll() waits for huge upload then flushes small diagram
+      const flushPromise = h.api.flushAll();
+      await act(async () => {
+        resolveHuge({ error: { status: 413, message: 'Payload Too Large' } });
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const res = await flushPromise;
+      expect(res.ok).toBe(true);
+      expect(h.api.hasPermanentError).toBe(false);
+      expect(upsertMock).toHaveBeenCalledTimes(2);
+      expect(upsertMock.mock.calls[1][0].diagram_scene).toEqual({ elements: [{ id: 'small' }] });
+    } finally {
+      h.unmount();
+    }
   });
 });

@@ -54,7 +54,7 @@ export default function WelcomePage() {
     try {
       const { data, error: dlErr } = await supabase.storage
         .from(DATA_BUCKET)
-        .createSignedUrl(assessment.sample_data_path, 600, { download: true });
+        .createSignedUrl(assessment.sample_data_path, 60, { download: true });
       if (dlErr || !data) {
         setError(`Could not prepare the sample data download: ${await errorMessage(dlErr)}`);
         return;

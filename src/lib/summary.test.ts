@@ -96,9 +96,11 @@ describe('summary & csv', () => {
     const tieMarks: Record<string, Record<string, Mark>> = {
       'c-fast': {
         A1: { candidate_id: 'c-fast', assessment_id: 'a1', question_id: 'A1', auto_score: 50, rubric_hits: null, final_score: null, reviewer_comment: null, reviewed_by: null, reviewed_at: null },
+        B1: { candidate_id: 'c-fast', assessment_id: 'a1', question_id: 'B1', auto_score: 0, rubric_hits: null, final_score: null, reviewer_comment: null, reviewed_by: null, reviewed_at: null },
       },
       'c-slow': {
         A1: { candidate_id: 'c-slow', assessment_id: 'a1', question_id: 'A1', auto_score: 50, rubric_hits: null, final_score: null, reviewer_comment: null, reviewed_by: null, reviewed_at: null },
+        B1: { candidate_id: 'c-slow', assessment_id: 'a1', question_id: 'B1', auto_score: 0, rubric_hits: null, final_score: null, reviewer_comment: null, reviewed_by: null, reviewed_at: null },
       },
     };
     const single = rankSummary([slowElapsedZeroActive, fastElapsedSlowActive], { a1: questions }, tieMarks, { a1: assessment });
@@ -125,5 +127,34 @@ describe('summary & csv', () => {
     );
     expect(cross.isCrossVariation).toBe(true);
     expect(cross.rows.every((r) => r.rank === null)).toBe(true);
+  });
+
+  it('does not rank submitted candidates with comment-only or partial marks', () => {
+    const commentOnly = mkCand('c-comment', 'Comment Only', 'submitted', 1000);
+    const partial = mkCand('c-partial', 'Partial Score', 'submitted', 1000);
+    const complete = mkCand('c-full', 'Complete Score', 'submitted', 1000);
+
+    const marks: Record<string, Record<string, Mark>> = {
+      'c-comment': {
+        A1: { candidate_id: 'c-comment', assessment_id: 'a1', question_id: 'A1', auto_score: null, rubric_hits: null, final_score: null, reviewer_comment: 'Needs review', reviewed_by: null, reviewed_at: null },
+      },
+      'c-partial': {
+        A1: { candidate_id: 'c-partial', assessment_id: 'a1', question_id: 'A1', auto_score: 40, rubric_hits: null, final_score: null, reviewer_comment: null, reviewed_by: null, reviewed_at: null },
+      },
+      'c-full': {
+        A1: { candidate_id: 'c-full', assessment_id: 'a1', question_id: 'A1', auto_score: 40, rubric_hits: null, final_score: null, reviewer_comment: null, reviewed_by: null, reviewed_at: null },
+        B1: { candidate_id: 'c-full', assessment_id: 'a1', question_id: 'B1', auto_score: 30, rubric_hits: null, final_score: null, reviewer_comment: null, reviewed_by: null, reviewed_at: null },
+      },
+    };
+
+    const { rows } = rankSummary([commentOnly, partial, complete], { a1: questions }, marks, { a1: assessment });
+    const byId = Object.fromEntries(rows.map((r) => [r.candidate.id, r]));
+    expect(byId['c-full'].rank).toBe(1);
+    expect(byId['c-full'].hasCompleteMarks).toBe(true);
+    expect(byId['c-comment'].hasMarks).toBe(false);
+    expect(byId['c-comment'].rank).toBeNull();
+    expect(byId['c-partial'].hasMarks).toBe(true);
+    expect(byId['c-partial'].hasCompleteMarks).toBe(false);
+    expect(byId['c-partial'].rank).toBeNull();
   });
 });

@@ -118,6 +118,38 @@ function tryParseJson<T>(text: string): { ok: true; value: T } | { ok: false; er
   }
 }
 
+/** Finds candidate top-level `{ ... }` JSON object slices while respecting string literals and escapes. */
+function findBalancedJsonObjects(text: string): string[] {
+  const slices: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === '\\') {
+        i += 1;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        slices.push(text.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+  return slices;
+}
+
 /** Extracts a JSON object from raw LLM output (handles bare JSON, outer ```json fences, embedded code blocks, and common escape slips). */
 export function extractJsonObject<T = unknown>(rawText: string): T {
   const trimmed = rawText.trim();
@@ -133,10 +165,18 @@ export function extractJsonObject<T = unknown>(rawText: string): T {
     if (fenced.ok) return fenced.value;
   }
 
-  // 3. Fallback: locate outermost { ... }
+  // 3. Fallback: try balanced `{ ... }` objects (largest first so commentary like `{user_id}` never breaks extraction)
+  let lastErr = direct.err;
+  const balanced = findBalancedJsonObjects(candidate).sort((a, b) => b.length - a.length);
+  for (const slice of balanced) {
+    const parsed = tryParseJson<T>(slice);
+    if (parsed.ok) return parsed.value;
+    lastErr = parsed.err;
+  }
+
+  // 4. Last resort: outermost `{ ... }`
   const start = candidate.indexOf('{');
   const end = candidate.lastIndexOf('}');
-  let lastErr = direct.err;
   if (start >= 0 && end > start) {
     const sliced = tryParseJson<T>(candidate.slice(start, end + 1));
     if (sliced.ok) return sliced.value;
@@ -332,8 +372,22 @@ export async function callLlmJson(
         }
         return { provider: 'gemini', model: geminiModel, rawText };
       } catch (err) {
-        if (attempt.didTimeout() && !(err instanceof LlmTimeoutError)) {
-          throw new LlmTimeoutError(`Gemini request timed out while reading response (${geminiModel}).`);
+        const timedOut = attempt.didTimeout() || err instanceof LlmTimeoutError;
+        const msg = redactSecret(err instanceof Error ? err.message : String(err), config.apiKey);
+        const isStreamOrTimeoutFailure = timedOut || err instanceof TypeError || /aborted|network|stream|body/i.test(msg);
+        if (isStreamOrTimeoutFailure) {
+          lastTimedOut = timedOut;
+          lastError = timedOut
+            ? `Gemini request timed out while reading response (${geminiModel}).`
+            : `Gemini response read failed (${geminiModel}): ${msg}`;
+          const hasBudgetForFallback =
+            !config.signal?.aborted &&
+            (config.deadlineMs === undefined || config.deadlineMs - Date.now() >= MIN_ATTEMPT_BUDGET_MS);
+          if (hasFallback && hasBudgetForFallback) {
+            console.warn(`[llm] ${lastError}; falling back to ${modelsToTry[idx + 1]}`);
+            continue;
+          }
+          if (timedOut) throw new LlmTimeoutError(lastError);
         }
         throw err;
       } finally {

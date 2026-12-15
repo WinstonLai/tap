@@ -68,6 +68,8 @@ export default function CandidatesPage() {
   const [editStart, setEditStart] = useState('');
   const [editExpiry, setEditExpiry] = useState('');
   const [editAccessError, setEditAccessError] = useState<string | null>(null);
+  const [savingAccess, setSavingAccess] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -172,8 +174,9 @@ export default function CandidatesPage() {
     const exp = new Date(now.getTime() + 3 * 86_400_000);
     setStartLocal(toLocalDateTimeInput(new Date(now.getTime() + 3600_000).toISOString()));
     setExpiryLocal(toLocalDateTimeInput(exp.toISOString()));
-    if (!selectedAssessmentId && publishedAssessments[0]) {
-      setSelectedAssessmentId(publishedAssessments[0].id);
+    const hasValidSelection = publishedAssessments.some((a) => a.id === selectedAssessmentId);
+    if (!hasValidSelection) {
+      setSelectedAssessmentId(publishedAssessments[0]?.id ?? '');
     }
     setAddOpen(true);
   };
@@ -255,12 +258,15 @@ export default function CandidatesPage() {
         },
       });
       if (fnErr || !data?.candidate) {
-        setError(await errorMessage(fnErr ?? data?.error));
+        const msg = await errorMessage(fnErr ?? data?.error);
+        setModalError(msg);
+        setError(msg);
         return;
       }
       const updated = data.candidate as Candidate;
       setCandidates((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
       setResetTarget(null);
+      setModalError(null);
       setCredentials({
         candidate: updated,
         password: data.password as string,
@@ -268,7 +274,9 @@ export default function CandidatesPage() {
         assessment: assessmentsById[updated.assessment_id],
       });
     } catch (err) {
-      setError(await errorMessage(err));
+      const msg = await errorMessage(err);
+      setModalError(msg);
+      setError(msg);
     } finally {
       setModalBusy(false);
     }
@@ -276,6 +284,7 @@ export default function CandidatesPage() {
 
   const applyToggleActive = async (c: Candidate) => {
     setModalBusy(true);
+    setModalError(null);
     setError(null);
     try {
       const { data, error: updErr } = await supabase
@@ -285,19 +294,24 @@ export default function CandidatesPage() {
         .select()
         .single();
       if (updErr) {
-        setError(await errorMessage(updErr));
+        const msg = await errorMessage(updErr);
+        setModalError(msg);
+        setError(msg);
         return;
       }
       setCandidates((prev) => prev.map((x) => (x.id === c.id ? (data as Candidate) : x)));
       setToggleDisableTarget(null);
     } catch (err) {
-      setError(await errorMessage(err));
+      const msg = await errorMessage(err);
+      setModalError(msg);
+      setError(msg);
     } finally {
       setModalBusy(false);
     }
   };
 
   const handleToggleActive = (c: Candidate) => {
+    setModalError(null);
     if (c.is_active) {
       setToggleDisableTarget(c);
     } else {
@@ -374,20 +388,25 @@ export default function CandidatesPage() {
   const handleConfirmCloseOut = async () => {
     if (!closeOutTarget) return;
     setModalBusy(true);
+    setModalError(null);
     setError(null);
     try {
       const { data, error: rpcErr } = await supabase.rpc('admin_close_submission', {
         p_candidate_id: closeOutTarget.id,
       });
       if (rpcErr || !data) {
-        setError(await errorMessage(rpcErr ?? 'Failed to close out candidate submission'));
+        const msg = await errorMessage(rpcErr ?? 'Failed to close out candidate submission');
+        setModalError(msg);
+        setError(msg);
         return;
       }
       const updated = data as Candidate;
       setCandidates((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
       setCloseOutTarget(null);
     } catch (err) {
-      setError(await errorMessage(err));
+      const msg = await errorMessage(err);
+      setModalError(msg);
+      setError(msg);
     } finally {
       setModalBusy(false);
     }
@@ -396,19 +415,24 @@ export default function CandidatesPage() {
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
     setModalBusy(true);
+    setModalError(null);
     setError(null);
     try {
       const { error: fnErr } = await supabase.functions.invoke('admin-candidates', {
         body: { action: 'delete', candidate_id: deleteTarget.id },
       });
       if (fnErr) {
-        setError(await errorMessage(fnErr));
+        const msg = await errorMessage(fnErr);
+        setModalError(msg);
+        setError(msg);
         return;
       }
       setCandidates((prev) => prev.filter((x) => x.id !== deleteTarget.id));
       setDeleteTarget(null);
     } catch (err) {
-      setError(await errorMessage(err));
+      const msg = await errorMessage(err);
+      setModalError(msg);
+      setError(msg);
     } finally {
       setModalBusy(false);
     }
@@ -444,22 +468,30 @@ export default function CandidatesPage() {
       startIso = startDate.toISOString();
     }
 
-    const patch: Record<string, unknown> = {
-      access_expires_at: expDate.toISOString(),
-      access_starts_at: startIso,
-    };
-    const { data, error: updErr } = await supabase
-      .from('candidates')
-      .update(patch)
-      .eq('id', editAccessTarget.id)
-      .select()
-      .single();
-    if (updErr) {
-      setEditAccessError(await errorMessage(updErr));
-      return;
+    if (savingAccess) return;
+    setSavingAccess(true);
+    try {
+      const patch: Record<string, unknown> = {
+        access_expires_at: expDate.toISOString(),
+        access_starts_at: startIso,
+      };
+      const { data, error: updErr } = await supabase
+        .from('candidates')
+        .update(patch)
+        .eq('id', editAccessTarget.id)
+        .select()
+        .single();
+      if (updErr) {
+        setEditAccessError(await errorMessage(updErr));
+        return;
+      }
+      setCandidates((prev) => prev.map((x) => (x.id === editAccessTarget.id ? (data as Candidate) : x)));
+      setEditAccessTarget(null);
+    } catch (err) {
+      setEditAccessError(await errorMessage(err));
+    } finally {
+      setSavingAccess(false);
     }
-    setCandidates((prev) => prev.map((x) => (x.id === editAccessTarget.id ? (data as Candidate) : x)));
-    setEditAccessTarget(null);
   };
 
   const handleAutoScoreSubmitted = async () => {
@@ -728,6 +760,11 @@ export default function CandidatesPage() {
                           {row.hasMarks && row.total !== null ? (
                             <span className="font-semibold text-slate-800">
                               {row.total} / {row.maxTotal}
+                              {!row.hasCompleteMarks && (
+                                <span className="ml-1 font-sans text-[11px] font-normal text-amber-700 dark:text-amber-300">
+                                  (partial)
+                                </span>
+                              )}
                             </span>
                           ) : (
                             <span className="text-slate-500">not marked</span>
@@ -927,10 +964,12 @@ export default function CandidatesPage() {
             />
           </div>
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setEditAccessTarget(null)}>
+            <Button type="button" variant="secondary" onClick={() => setEditAccessTarget(null)} disabled={savingAccess}>
               Cancel
             </Button>
-            <Button type="submit">Save access window</Button>
+            <Button type="submit" disabled={savingAccess}>
+              {savingAccess ? 'Saving…' : 'Save access window'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -947,8 +986,12 @@ export default function CandidatesPage() {
         confirmLabel="Issue new password"
         busy={modalBusy}
         onConfirm={() => void handleConfirmResetPassword()}
-        onCancel={() => setResetTarget(null)}
+        onCancel={() => {
+          setModalError(null);
+          setResetTarget(null);
+        }}
       >
+        {modalError && <Alert tone="rose">{modalError}</Alert>}
         {resetTarget && isExpired(resetTarget.access_expires_at) && resetTarget.status !== 'submitted' && (
           <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:text-amber-300">
             <p>
@@ -983,8 +1026,13 @@ export default function CandidatesPage() {
         confirmLabel="Close out & submit"
         busy={modalBusy}
         onConfirm={() => void handleConfirmCloseOut()}
-        onCancel={() => setCloseOutTarget(null)}
-      />
+        onCancel={() => {
+          setModalError(null);
+          setCloseOutTarget(null);
+        }}
+      >
+        {modalError && <Alert tone="rose">{modalError}</Alert>}
+      </ConfirmModal>
 
       {/* Disable candidate confirmation modal */}
       <ConfirmModal
@@ -999,8 +1047,13 @@ export default function CandidatesPage() {
         confirmVariant="danger"
         busy={modalBusy}
         onConfirm={() => toggleDisableTarget && void applyToggleActive(toggleDisableTarget)}
-        onCancel={() => setToggleDisableTarget(null)}
-      />
+        onCancel={() => {
+          setModalError(null);
+          setToggleDisableTarget(null);
+        }}
+      >
+        {modalError && <Alert tone="rose">{modalError}</Alert>}
+      </ConfirmModal>
 
       {/* Reopen assessment modal (warns & offers extension if expired) */}
       <ConfirmModal
@@ -1062,8 +1115,13 @@ export default function CandidatesPage() {
         confirmVariant="danger"
         busy={modalBusy}
         onConfirm={() => void handleConfirmDelete()}
-        onCancel={() => setDeleteTarget(null)}
-      />
+        onCancel={() => {
+          setModalError(null);
+          setDeleteTarget(null);
+        }}
+      >
+        {modalError && <Alert tone="rose">{modalError}</Alert>}
+      </ConfirmModal>
 
       {/* One-time credentials & SGT invitation email modal */}
       {credentials && (

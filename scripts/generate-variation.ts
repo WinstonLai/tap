@@ -41,8 +41,12 @@ function loadEnvCli() {
     if (eq <= 0) continue;
     const key = trimmed.slice(0, eq).trim();
     let rawVal = trimmed.slice(eq + 1).trim();
-    if ((rawVal.startsWith('"') && rawVal.endsWith('"')) || (rawVal.startsWith("'") && rawVal.endsWith("'"))) {
-      rawVal = rawVal.slice(1, -1);
+    if (rawVal.startsWith('"') || rawVal.startsWith("'")) {
+      const quote = rawVal[0];
+      const endQuote = rawVal.indexOf(quote, 1);
+      if (endQuote > 0) {
+        rawVal = rawVal.slice(1, endQuote);
+      }
     } else {
       const commentIdx = rawVal.indexOf(' #');
       if (commentIdx >= 0) rawVal = rawVal.slice(0, commentIdx).trim();
@@ -50,6 +54,8 @@ function loadEnvCli() {
     if (!process.env[key]) process.env[key] = rawVal;
   }
 }
+
+const BOOLEAN_FLAGS = new Set(['help', 'dry-run-mock', 'allow-invalid']);
 
 function parseArgs(argv: string[]) {
   const map: Record<string, string | boolean> = {};
@@ -62,13 +68,17 @@ function parseArgs(argv: string[]) {
       continue;
     }
     const key = arg.slice(2);
+    if (BOOLEAN_FLAGS.has(key)) {
+      map[key] = true;
+      continue;
+    }
     const next = argv[i + 1];
     if (!next || next.startsWith('--')) {
-      map[key] = true;
-    } else {
-      map[key] = next;
-      i++;
+      console.error(`Error: Option --${key} requires a value.`);
+      process.exit(1);
     }
+    map[key] = next;
+    i++;
   }
   return map;
 }
@@ -148,7 +158,8 @@ Options:
     console.log(`[CLI] Running offline --dry-run-mock for "${cycleName}" (${variationTheme}), seed=${seed}...`);
     payload = buildMockVariationPayload({ cycleName, variationTheme, modules, difficulty, seed });
   } else {
-    const providerRaw = String(args.provider || process.env.AI_PROVIDER || 'gemini').toLowerCase();
+    const envDefault = (process.env.AI_PROVIDER || 'gemini').toLowerCase();
+    const providerRaw = String(args.provider || envDefault).toLowerCase();
     if (!(['gemini', 'openai', 'anthropic'] as const).includes(providerRaw as AiProviderName)) {
       console.error(`Error: Unknown --provider "${providerRaw}". Choose gemini, openai, or anthropic.`);
       process.exit(1);
@@ -160,7 +171,10 @@ Options:
       anthropic: process.env.ANTHROPIC_API_KEY,
     };
     const apiKey = keyMap[provider] ?? '';
-    const model = String(args.model || process.env[`${provider.toUpperCase()}_MODEL`] || process.env.AI_MODEL || DEFAULT_MODELS[provider]);
+    const genericModel = provider === envDefault ? process.env.AI_MODEL : undefined;
+    const model = String(
+      args.model || process.env[`${provider.toUpperCase()}_MODEL`] || genericModel || DEFAULT_MODELS[provider],
+    );
     if (!apiKey) {
       console.error(`Error: ${provider.toUpperCase()}_API_KEY is not set in environment or .env.cli.`);
       console.error('Tip: Pass --dry-run-mock to test the full validation, CSV/ZIP synthesis, and seed pipeline offline.');
@@ -260,14 +274,25 @@ export const questions = ${JSON.stringify(payload.questions, null, 2)};
   const contentPath = resolve(outDir, 'assessment_content.mjs');
   writeFileSync(contentPath, contentModule, 'utf8');
 
-  // Generate Supabase seed SQL files
-  execFileSync(process.execPath, [resolve('scripts', 'generate-seed.mjs'), contentPath], { stdio: 'inherit' });
+  // Generate Supabase seed SQL files only when validation passed (avoid crashing or emitting broken SQL on --allow-invalid)
+  let seedWritten = false;
+  if (validation.valid) {
+    execFileSync(process.execPath, [resolve('scripts', 'generate-seed.mjs'), contentPath], { stdio: 'inherit' });
+    seedWritten = true;
+  } else {
+    console.warn(
+      `\n[CLI] Skipped seed SQL generation because validation reported ${validation.errors.length} error(s). ` +
+        `Fix private/variations/${slug}/assessment_content.mjs and then run:\n  npm run seed:generate -- private/variations/${slug}/assessment_content.mjs`,
+    );
+  }
 
   console.log(`\nDone! Generated variation "${slug}":`);
   console.log(`  Content:      private/variations/${slug}/assessment_content.mjs`);
   console.log(`  Sample ZIP:   private/variations/${slug}/sample_data.zip (${(zipBytes.length / 1024).toFixed(1)} KB)`);
   console.log(`  Ground truth: private/variations/${slug}/ground_truth.json (${synthesized.anomalyManifest.length} anomaly types)`);
-  console.log(`  Seed SQL:     supabase/seed/${slug}_questions.sql & ${slug}_answer_key.sql`);
+  if (seedWritten) {
+    console.log(`  Seed SQL:     supabase/seed/${slug}_questions.sql & ${slug}_answer_key.sql`);
+  }
 }
 
 main().catch((err) => {

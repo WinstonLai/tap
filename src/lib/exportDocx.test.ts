@@ -208,4 +208,60 @@ describe('exportDocx', () => {
     expect(xml).toContain('MVPA150');
     expect(xml).toContain('truncated in Word export');
   });
+
+  it('preserves lists & code inside table cells, shows diagram fallback when PNG is missing, and bounds multi-codeBlock stress docs', async () => {
+    const stressDoc = {
+      type: 'doc',
+      content: [
+        {
+          type: 'table',
+          content: [
+            {
+              type: 'tableRow',
+              content: [
+                {
+                  type: 'tableCell',
+                  content: [
+                    {
+                      type: 'orderedList',
+                      content: [
+                        { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'CellStepOne' }] }] },
+                      ],
+                    },
+                    { type: 'codeBlock', content: [{ type: 'text', text: 'SELECT cell_code_ok' }] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        ...Array.from({ length: 10 }, () => ({
+          type: 'codeBlock',
+          content: [{ type: 'text', text: 'SELECT 1;\n'.repeat(600) }],
+        })),
+      ],
+    };
+
+    const diagQ: Question[] = [{ ...questions[0], answer_type: 'diagram_plus_text' }];
+    const diagAnswers: Record<string, Answer> = {
+      C1: {
+        ...answers.C1,
+        code: null,
+        rich_text_json: stressDoc,
+        diagram_scene: { elements: [{ id: 'rect1', type: 'rectangle' }] },
+      },
+    };
+    const blob = await buildCandidateReportBlob(assessment, candidate, diagQ, diagAnswers, marks, keys, {
+      includeRubric: false,
+      includeModelAnswers: false,
+      renderedDiagrams: { C1: null },
+    });
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml).toContain('CellStepOne');
+    expect(xml).toContain('SELECT cell_code_ok');
+    expect(xml).toContain('Diagram present');
+    expect(xml).not.toContain('(No answer provided)');
+    expect(xml).toContain('truncated');
+  });
 });

@@ -2,6 +2,7 @@
 // Used on ReviewPage & Word export so reviewers never trust candidate-uploaded diagram_png directly.
 import type { DiagramScene } from './types';
 import { hasDiagramContent } from './diagramScene';
+import { prepareViewerScene } from './diagramViewer';
 import { configureExcalidrawAssets } from './excalidrawAssets';
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -15,16 +16,18 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 
 export async function renderSceneToPng(scene: DiagramScene | null | undefined): Promise<string | null> {
   if (!hasDiagramContent(scene)) return null;
+  const safeScene = prepareViewerScene(scene);
+  if (!hasDiagramContent(safeScene)) return null;
   configureExcalidrawAssets();
   const { exportToBlob } = await import('@excalidraw/excalidraw');
   const blob = await exportToBlob({
-    elements: (scene!.elements ?? []) as never,
+    elements: safeScene.elements as never,
     appState: {
       exportBackground: true,
       viewBackgroundColor: '#ffffff',
       exportWithDarkMode: false,
     },
-    files: (scene!.files ?? {}) as never,
+    files: (safeScene.files ?? {}) as never,
     mimeType: 'image/png',
     maxWidthOrHeight: 1600,
   });

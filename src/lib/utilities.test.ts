@@ -5,6 +5,7 @@ import { describeCandidateRpcError, describeSaveError, isPermanentSaveError } fr
 import { buildCsp } from '../../csp';
 import { csvCell } from './csv';
 import { renderAnswerNodesHtml } from './answerHtml';
+import { createTiptapExtensions } from './tiptapExtensions';
 
 describe('core portal utilities', () => {
   it('paginates past PostgREST 1000-row limit', async () => {
@@ -60,8 +61,10 @@ describe('core portal utilities', () => {
     expect(buildCsp('http://127.0.0.1:54321')).toContain("connect-src 'self' http://127.0.0.1:54321");
   });
 
-  it('prevents CSV formula injection even with leading whitespace, newlines, or pipes', () => {
+  it('prevents CSV formula injection even with C0 control chars, leading whitespace, newlines, or pipes', () => {
     expect(csvCell('=1+1')).toBe("'=1+1");
+    expect(csvCell('\x00=1+1')).toBe("'\x00=1+1");
+    expect(csvCell('\x01+cmd')).toBe("'\x01+cmd");
     expect(csvCell(' =HYPERLINK("https://evil.example")')).toBe(`"' =HYPERLINK(""https://evil.example"")"`);
     expect(csvCell('\n=1+1')).toBe(`"'\n=1+1"`);
     expect(csvCell('|calc')).toBe("'|calc");
@@ -93,5 +96,21 @@ describe('core portal utilities', () => {
     expect(html).not.toContain('<strong><strong>');
     expect(html).toContain('<em>nulls</em>');
     expect(html).toContain('<h2>Truncated Heading</h2>');
+
+    // Pathological node count is cleanly capped without OOM/freeze
+    const hugeDoc = {
+      type: 'doc',
+      content: Array.from({ length: 6000 }, () => ({ type: 'paragraph', content: [{ type: 'text', text: 'x' }] })),
+    };
+    const cappedHtml = renderAnswerNodesHtml(hugeDoc as never);
+    expect(cappedHtml).toContain('truncated for safe browser rendering');
+  });
+
+  it('disables Tiptap Link extension so SQL/Python identifiers never autolink', () => {
+    const extensions = createTiptapExtensions();
+    const names = extensions.map((e) => e.name);
+    expect(names).not.toContain('link');
+    const starter = extensions.find((e) => e.name === 'starterKit') as { options?: { link?: unknown } } | undefined;
+    expect(starter?.options?.link).toBe(false);
   });
 });

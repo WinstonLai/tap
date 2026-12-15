@@ -90,4 +90,25 @@ describe('scripts/generate-seed.mjs', () => {
     });
     expect(built.kSql).toContain(JSON.stringify([normalizedItem]).replace(/'/g, "''"));
   });
+
+  it('validates non-empty question/rubric text, rounds float total_marks, and sets standard_conforming_strings', () => {
+    const emptyPrompt = makeValidModule();
+    emptyPrompt.questions[0].prompt_md = '   ';
+    expect(() => buildSeedArtifacts(emptyPrompt)).toThrow(/prompt_md must be a non-empty string/);
+
+    const badFiles = makeValidModule();
+    badFiles.assessmentMeta.sample_data_files = { not: 'array' } as never;
+    expect(() => buildSeedArtifacts(badFiles)).toThrow(/sample_data_files must be an array/);
+
+    const floatMod = makeValidModule();
+    floatMod.questions = [
+      { ...floatMod.questions[0], id: 'A1', max_score: 10.1, rubric: [{ label: 'R1', points: 10.1, patterns: ['steps'], match: 'any', source: 'text' }] },
+      { ...floatMod.questions[0], id: 'A2', max_score: 10.2, rubric: [{ label: 'R2', points: 10.2, patterns: ['steps'], match: 'any', source: 'text' }] },
+      { ...floatMod.questions[0], id: 'A3', max_score: 79.7, rubric: [{ label: 'R3', points: 79.7, patterns: ['steps'], match: 'any', source: 'text' }] },
+    ];
+    const built = buildSeedArtifacts(floatMod);
+    expect(built.total).toBe(100);
+    expect(built.qSql).toContain('set local standard_conforming_strings = on;');
+    expect(built.qSql).toContain(", 'draft', 100)");
+  });
 });
