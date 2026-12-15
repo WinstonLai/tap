@@ -5,13 +5,13 @@ Online technical assessment portal for **HPB CDOO Data Engineering** recruitment
 ## Key Features
 
 ### Candidate Portal
-- **Issued Accounts & Scheduled Access**: Email/password sign-in (self-signup disabled), optional scheduled start time enforced by Postgres RLS & server-clock countdown (`ScheduledGate`), and expiry windows.
+- **Issued Accounts & Scheduled Access**: Email/password sign-in (self-signup disabled), optional scheduled start time and expiry windows verified against the server clock (`ScheduledGate` & Postgres RLS).
 - **Per-Variation Isolation**: Each candidate sees only the questions, instructions, and Healthy 365 sample dataset `.zip` belonging to their assigned recruitment-cycle variation (enforced by Postgres RLS, compound foreign keys, and Storage object policies).
 - **Rich Editors**:
-  - **Rich Text** (Tiptap with tables & formatting)
-  - **Code Editor** (CodeMirror 6 with SQL & PySpark syntax highlighting + optional notes)
-  - **Diagram Canvas** (lazy-loaded Excalidraw with self-hosted fonts for ERD & Star Schema questions)
-- **Offline-Safe Autosave & Active-Time Timer**: Debounced per-row saves with localStorage recovery, separate diagram/text channels, 30s server-validated heartbeat (`<=90s` gap), `pause_timer()` on tab hide/idle/Save & exit, and server-stamped Elapsed time.
+  - **Rich Text** (Tiptap with formatting & contextual table row/column controls)
+  - **Code Editor** (CodeMirror 6 with SQL & PySpark syntax highlighting + optional notes; no in-browser runtime — instructions guide candidates to test code in Databricks Free Edition)
+  - **Diagram Canvas** (lazy-loaded Excalidraw with self-hosted fonts & ERD table templates for ERD & Star Schema questions)
+- **Offline-Safe Autosave & Active-Time Timer**: Debounced per-row saves with per-question/channel `localStorage` recovery, separate diagram/text channels, 30s server-validated heartbeat (`<=90s` gap) with offline visual-tick drift protection, `pause_timer()` on tab hide/idle/Save & exit/navigation, and server-stamped Elapsed time.
 
 ### Admin Portal & Healthy 365 AI Studio
 - **AI Variation Generator (In-Portal Studio + Local CLI)**:
@@ -30,7 +30,7 @@ Online technical assessment portal for **HPB CDOO Data Engineering** recruitment
 ## Confidentiality & Public Repo Safety
 
 Because free GitHub Pages requires a public repository, **no real assessment content or API keys are ever committed**:
-- `private/` and `supabase/seed/` are gitignored.
+- `private/`, `supabase/seed/`, `HPB_Interview_Materials/`, and `.env.*` (`.env.local`, `.env.cli`; only `.env.example` is tracked) are gitignored.
 - AI provider API keys live exclusively in **Supabase Edge Function secrets** (for the AI Studio) or local `.env.cli` (gitignored, for CLI generation).
 - `answer_key`, `marks`, and `assessment_generation_logs` (which holds planted CSV anomaly ground truths) are strictly admin-only via Postgres RLS.
 
@@ -45,6 +45,7 @@ Because free GitHub Pages requires a public repository, **no real assessment con
    1. `supabase/migrations/001_init.sql`
    2. `supabase/migrations/002_hardening_triggers.sql`
    3. `supabase/migrations/003_audit_hardening.sql`
+   4. `supabase/migrations/004_audit_hardening_v2.sql`
    *(Optional verification: run `supabase/tests/rls_rpc_smoke.sql` — wrapped in `BEGIN ... ROLLBACK` so no test rows persist.)*
 4. Create your first admin user in **Authentication → Users → Add user** (tick Auto confirm), then run:
    ```sql
@@ -81,6 +82,7 @@ Requires **Node.js 24** (pinned in `.node-version` and `package.json` `engines: 
 cp .env.example .env.local   # fill VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY
 npm install
 npm run dev                  # http://localhost:5173
+npm run typecheck            # typecheck SPA + Deno Edge Functions (tsconfig.json & tsconfig.edge.json)
 npm test                     # unit tests (portal + Healthy 365 AI & data engine)
 npm run build                # typecheck + production build with CSP & self-hosted Excalidraw fonts
 ```
@@ -97,10 +99,10 @@ npm run ai:generate -- --cycle "2026-Q3" --preset edsh_points --provider gemini 
 ### 4. GitHub Pages Deployment
 1. Add repository secrets `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` under **Settings → Secrets and variables → Actions**.
 2. Set **Settings → Pages → Source** to **GitHub Actions**.
-3. Push to `main` — `.github/workflows/deploy.yml` runs tests, builds, and deploys.
+3. Pull requests to `main` run `.github/workflows/ci.yml` (typecheck, tests, and high-severity production audit). Pushing/merging to `main` runs `.github/workflows/deploy.yml` to test, build, and deploy the static frontend to GitHub Pages (SQL migrations and Edge Functions are applied to Supabase manually).
 
 ## Free-Tier Sizing & Security Notes
-- Database cap trigger (`002_hardening_triggers.sql`) limits each candidate to **15 MB** total stored answers (~300 MB worst case for 20 candidates per batch on Supabase's 500 MB free DB). Unused derived columns (`rich_text_html`, `rich_text_plain`, `diagram_png`) are no longer written by the client and are cleared by `003_audit_hardening.sql`.
+- Database cap trigger (`002_hardening_triggers.sql`) limits each candidate to **15 MB** total stored answers (~300 MB worst case for 20 candidates per batch on Supabase's 500 MB free DB). Unused derived columns (`rich_text_html`, `rich_text_plain`, `diagram_png`) are no longer written by the client, are cleared by `003_audit_hardening.sql`, and are stripped server-side on every write by `004_audit_hardening_v2.sql` (which also enforces safe `assessments.slug` formatting and revokes `anon`/`PUBLIC` execute on internal RLS helper predicates).
 - Each variation's `sample_data.zip` is ~100–350 KB in Supabase Storage (1 GB free limit).
 - Remember Supabase pauses free projects after 7 days of inactivity — restore in the dashboard before opening a recruitment round.
 - **Keyword auto-scoring**: When a `code` rubric item has no code submitted, auto-scoring falls back to prose notes so candidates who pasted SQL into notes aren't zeroed out, and flags those hits as **“matched in notes, not code”** in the reviewer UI and Word exports so interviewers can verify and override.
