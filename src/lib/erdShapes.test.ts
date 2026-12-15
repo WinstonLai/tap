@@ -11,6 +11,7 @@ import {
   formatErdFieldLine,
   listCanvasErdTables,
   parseColumnsText,
+  shouldEscapeExitDiagramFullscreen,
 } from './erdShapes';
 import { extractDiagramText } from './marking';
 
@@ -241,5 +242,91 @@ describe('ERD table & Crow’s Foot diagram builders', () => {
       expect(rects.every((r) => r.roundness === null && r.roughness === 0)).toBe(true);
       expect(item.skeletons.some((s) => s.type === 'line' && s.id?.endsWith('-col-div'))).toBe(true);
     }
+  });
+
+  it('reflects canvas-renamed ERD table headers (including cloned tables) in listCanvasErdTables', () => {
+    const built = buildErdTableSkeletons(
+      {
+        name: 'fact_daily_activity',
+        kind: 'fact',
+        columns: [{ key: 'PK', name: 'id', type: 'BIGINT' }],
+      },
+      { x: 100, y: 120 },
+      'orig',
+    );
+    const elements = built.skeletons.map((s) => ({ ...s })) as Array<Record<string, unknown>>;
+
+    // Rename original table header directly on canvas
+    const titleEl = elements.find((el) => el.id === 'orig-title')!;
+    titleEl.text = 'FACT · fact_mvpa_sessions';
+    expect(listCanvasErdTables(elements)[0].name).toBe('fact_mvpa_sessions');
+
+    // Simulate a duplicated table (regenerated IDs, shared cloned groupId) renamed on canvas
+    const clonedCard: Record<string, unknown> = {
+      ...(elements.find((el) => el.id === 'orig-card')!),
+      id: 'cloned-rect-99',
+      x: 500,
+      y: 120,
+      groupIds: ['cloned-grp-99'],
+    };
+    const clonedTitle: Record<string, unknown> = {
+      ...(elements.find((el) => el.id === 'orig-title')!),
+      id: 'cloned-text-99',
+      x: 620,
+      y: 138,
+      text: 'DIM · dim_participant',
+      groupIds: ['cloned-grp-99'],
+    };
+    const tables = listCanvasErdTables([...elements, clonedCard, clonedTitle]);
+    expect(tables.map((t) => t.name)).toEqual(['fact_mvpa_sessions', 'dim_participant']);
+  });
+
+  it('only exits diagram fullscreen on Escape when Excalidraw is idle', () => {
+    expect(
+      shouldEscapeExitDiagramFullscreen({
+        modalOpen: false,
+        hasActiveCardinality: false,
+        activeElementTag: 'DIV',
+        appState: { activeTool: { type: 'selection' }, selectedElementIds: {} },
+      }),
+    ).toBe(true);
+
+    // Must NOT exit fullscreen while editing text, drawing arrows, selecting elements, or using modals
+    expect(
+      shouldEscapeExitDiagramFullscreen({
+        modalOpen: false,
+        hasActiveCardinality: false,
+        activeElementTag: 'TEXTAREA',
+        appState: { activeTool: { type: 'selection' } },
+      }),
+    ).toBe(false);
+    expect(
+      shouldEscapeExitDiagramFullscreen({
+        modalOpen: false,
+        hasActiveCardinality: true,
+        appState: { activeTool: { type: 'arrow' } },
+      }),
+    ).toBe(false);
+    expect(
+      shouldEscapeExitDiagramFullscreen({
+        modalOpen: false,
+        hasActiveCardinality: false,
+        appState: { activeTool: { type: 'selection' }, selectedElementIds: { 't1-card': true } },
+      }),
+    ).toBe(false);
+    expect(
+      shouldEscapeExitDiagramFullscreen({
+        modalOpen: false,
+        hasActiveCardinality: false,
+        appState: { activeTool: { type: 'selection' }, editingTextElement: { id: 'txt1' } },
+      }),
+    ).toBe(false);
+    expect(
+      shouldEscapeExitDiagramFullscreen({
+        modalOpen: true,
+        hasActiveCardinality: false,
+        appState: { activeTool: { type: 'selection' } },
+      }),
+    ).toBe(false);
   });
 });
