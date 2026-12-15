@@ -34,11 +34,18 @@ export function useAutosave(
   candidateId: string | undefined,
   assessmentId: string | undefined,
   canEdit: boolean,
+  onServerSaved?: (questionId: string, updatedAt: string) => void,
 ) {
   const [status, setStatus] = useState<SaveStatus>('idle');
   const [transientErrorText, setTransientErrorText] = useState<string | null>(null);
   const [permanentErrors, setPermanentErrors] = useState<Record<string, string>>({});
   const permanentErrorsRef = useRef<Record<string, string>>({});
+  const permanentFailedItemsRef = useRef<Map<string, PendingItem>>(new Map());
+  const mountedRef = useRef(true);
+  const canEditRef = useRef(canEdit);
+  canEditRef.current = canEdit;
+  const onServerSavedRef = useRef(onServerSaved);
+  onServerSavedRef.current = onServerSaved;
 
   // Separate queues for 'main' (text/code) and 'diagram' so an oversized diagram never blocks text saves
   const pendingRef = useRef<Map<string, PendingItem>>(new Map());
@@ -63,6 +70,8 @@ export function useAutosave(
         baseServerUpdatedAt: entry.baseServerUpdatedAt ?? existing?.baseServerUpdatedAt,
       };
     };
+    // Preserve items that failed with permanent errors (e.g. size cap or temporary pause) so a reload never discards them
+    for (const entry of permanentFailedItemsRef.current.values()) addEntry(entry);
     for (const { item } of inFlightByKeyRef.current.values()) addEntry(item);
     for (const entry of pendingRef.current.values()) addEntry(entry);
 
@@ -79,11 +88,11 @@ export function useAutosave(
       const next = { ...permanentErrorsRef.current };
       delete next[queueKey];
       permanentErrorsRef.current = next;
-      setPermanentErrors(next);
+      if (mountedRef.current) setPermanentErrors(next);
     } else {
       const next = { ...permanentErrorsRef.current, [queueKey]: msg };
       permanentErrorsRef.current = next;
-      setPermanentErrors(next);
+      if (mountedRef.current) setPermanentErrors(next);
     }
   }, []);
 
@@ -96,6 +105,7 @@ export function useAutosave(
   }, []);
 
   const syncIdleStatus = useCallback(() => {
+    if (!mountedRef.current) return;
     if (Object.keys(permanentErrorsRef.current).length > 0) {
       setStatus('permanent_error');
       return;
@@ -134,12 +144,13 @@ export function useAutosave(
         return !(queueKey in permanentErrorsRef.current);
       }
       pendingRef.current.delete(queueKey);
-      setStatus('saving');
+      if (mountedRef.current) setStatus('saving');
 
       const promise = (async (): Promise<boolean> => {
         let error: unknown = null;
+        let savedUpdatedAt: string | null = null;
         try {
-          const res = await supabase.from('answers').upsert(
+          const query = supabase.from('answers').upsert(
             {
               candidate_id: candidateId,
               assessment_id: assessmentId,
@@ -148,7 +159,22 @@ export function useAutosave(
             },
             { onConflict: 'candidate_id,question_id' },
           );
+          const res =
+            query && typeof (query as { select?: unknown }).select === 'function'
+              ? await (
+                  query as unknown as {
+                    select: (cols: string) => {
+                      maybeSingle: () => Promise<{ data?: { updated_at?: string } | null; error: unknown }>;
+                    };
+                  }
+                )
+                  .select('updated_at')
+                  .maybeSingle()
+              : await (query as unknown as PromiseLike<{ data?: { updated_at?: string } | null; error: unknown }>);
           error = res.error;
+          if (!error && typeof res.data?.updated_at === 'string') {
+            savedUpdatedAt = res.data.updated_at;
+          }
         } catch (thrown) {
           error = thrown;
         }
@@ -157,8 +183,9 @@ export function useAutosave(
           if (isPermanentSaveError(error)) {
             const msg = describeSaveError(error);
             retryAttemptsRef.current.delete(queueKey);
+            permanentFailedItemsRef.current.set(queueKey, item);
             setPermanentError(queueKey, msg);
-            setStatus('permanent_error');
+            if (mountedRef.current) setStatus('permanent_error');
           } else {
             // Re-queue transient failure without overwriting newer edits that arrived while in flight
             const cur = pendingRef.current.get(queueKey);
@@ -169,11 +196,13 @@ export function useAutosave(
             });
             const attempt = (retryAttemptsRef.current.get(queueKey) ?? 0) + 1;
             retryAttemptsRef.current.set(queueKey, attempt);
-            setTransientErrorText(describeSaveError(error));
-            setStatus('error');
+            if (mountedRef.current) {
+              setTransientErrorText(describeSaveError(error));
+              setStatus('error');
+            }
 
-            // Schedule exponential backoff retry while online
-            if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+            // Schedule exponential backoff retry while mounted & online
+            if (mountedRef.current && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
               const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempt - 1));
               clearRetryTimer(queueKey);
               retryTimersRef.current.set(
@@ -189,7 +218,11 @@ export function useAutosave(
         }
 
         retryAttemptsRef.current.delete(queueKey);
+        permanentFailedItemsRef.current.delete(queueKey);
         setPermanentError(queueKey, null);
+        if (savedUpdatedAt) {
+          onServerSavedRef.current?.(item.questionId, savedUpdatedAt);
+        }
         return true;
       })();
 
@@ -238,12 +271,13 @@ export function useAutosave(
         editedAt: Date.now(),
         baseServerUpdatedAt: baseServerUpdatedAt !== undefined ? baseServerUpdatedAt : existing?.baseServerUpdatedAt,
       });
-      persistLocal();
 
       // Clear permanent error & backoff for this channel on new edit so user can shrink & retry
       clearRetryTimer(queueKey);
       retryAttemptsRef.current.delete(queueKey);
+      permanentFailedItemsRef.current.delete(queueKey);
       setPermanentError(queueKey, null);
+      persistLocal();
 
       const prevTimer = timersRef.current.get(queueKey);
       if (prevTimer) window.clearTimeout(prevTimer);
@@ -341,6 +375,9 @@ export function useAutosave(
     [candidateId, assessmentId, enqueue],
   );
 
+  const flushAllRef = useRef(flushAll);
+  flushAllRef.current = flushAll;
+
   useEffect(() => {
     const onOnline = () => {
       void flushAll();
@@ -348,10 +385,24 @@ export function useAutosave(
     window.addEventListener('online', onOnline);
     return () => {
       window.removeEventListener('online', onOnline);
-      for (const t of timersRef.current.values()) window.clearTimeout(t);
-      for (const t of retryTimersRef.current.values()) window.clearTimeout(t);
     };
   }, [flushAll]);
+
+  // On unmount (e.g. browser Back navigation), kick off a best-effort flush of any queued edits
+  // while leaving localStorage intact until the server confirms.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const t of timersRef.current.values()) window.clearTimeout(t);
+      timersRef.current.clear();
+      for (const t of retryTimersRef.current.values()) window.clearTimeout(t);
+      retryTimersRef.current.clear();
+      if (canEditRef.current && pendingRef.current.size > 0) {
+        void flushAllRef.current();
+      }
+    };
+  }, []);
 
   const hasPermanentError = Object.keys(permanentErrors).length > 0;
   const errorText = Object.values(permanentErrors)[0] ?? transientErrorText;

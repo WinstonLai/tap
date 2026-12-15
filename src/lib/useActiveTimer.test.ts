@@ -168,4 +168,58 @@ describe('useActiveTimer', () => {
     }
     expect(seen).toEqual(['ACCESS_EXPIRED', 'ACCESS_NOT_STARTED', 'ASSESSMENT_UNAVAILABLE']);
   });
+
+  it('stops ticking visually while heartbeats fail offline and re-syncs immediately on online event', async () => {
+    rpcMock
+      .mockResolvedValueOnce({ data: { active_seconds: 50 }, error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } })
+      .mockResolvedValueOnce({ data: { active_seconds: 80 }, error: null });
+
+    const h = mountTimer({ initialSeconds: 50 });
+    try {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(h.api.activeSeconds).toBe(50);
+
+      // Advance 30s -> heartbeat fails offline
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+        await Promise.resolve();
+      });
+      const frozenAt = h.api.activeSeconds;
+
+      // Subsequent seconds while offline must NOT keep drifting upward
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(h.api.activeSeconds).toBe(frozenAt);
+
+      // Coming back online immediately re-syncs with server
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+        await Promise.resolve();
+      });
+      expect(h.api.activeSeconds).toBe(80);
+    } finally {
+      h.unmount();
+    }
+  });
+
+  it('banks active time via pause_timer when unmounting an active session', async () => {
+    rpcMock.mockImplementation(async (fn: string) => {
+      if (fn === 'heartbeat') return { data: { active_seconds: 40 }, error: null };
+      if (fn === 'pause_timer') return { data: { active_seconds: 45 }, error: null };
+      return { data: null, error: null };
+    });
+
+    const h = mountTimer({ initialSeconds: 40 });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(rpcMock).toHaveBeenCalledWith('heartbeat');
+
+    h.unmount();
+    expect(rpcMock).toHaveBeenCalledWith('pause_timer');
+  });
 });
