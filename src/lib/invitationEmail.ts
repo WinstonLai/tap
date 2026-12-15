@@ -17,9 +17,6 @@ export interface InvitationParams {
   now?: Date | number;
 }
 
-/** Aligns detail lines under the text of a "1. " list item. Spaces, not tabs, so it survives copy and paste. */
-const INDENT = '   ';
-
 const stripLineBreaks = (s: string) => s.replace(/[\r\n]+/g, ' ').trim();
 
 /** Subject and body of the invitation email, preserving Tech_Assessment_Portal wording with tap variation/dataset details. */
@@ -39,17 +36,14 @@ export function buildInvitationEmail(p: InvitationParams): { subject: string; bo
   const nowMs = p.now instanceof Date ? p.now.getTime() : (p.now ?? Date.now());
   const startsAt = p.accessStartsAt && isScheduled(p.accessStartsAt, nowMs) ? p.accessStartsAt : null;
 
-  const loginLines = (indent = '') =>
-    [
-      `Portal: ${p.portalUrl}`,
-      `Email: ${p.email}`,
-      `Password: ${p.password}`,
-      ...(assessmentLabel ? [`Assessment: ${assessmentLabel}`] : []),
-      ...(startsAt ? [`Access opens: ${formatDateTimeSgt(startsAt)}`] : []),
-      `Access expires: ${expires}`,
-    ]
-      .map((l) => indent + l)
-      .join('\n');
+  const loginLines = [
+    `Portal: ${p.portalUrl}`,
+    `Email: ${p.email}`,
+    `Password: ${p.password}`,
+    ...(assessmentLabel ? [`Assessment: ${assessmentLabel}`] : []),
+    ...(startsAt ? [`Access opens: ${formatDateTimeSgt(startsAt)}`] : []),
+    `Access expires: ${expires}`,
+  ].join('\n');
 
   if (p.isNew === false) {
     const subject = name
@@ -58,7 +52,7 @@ export function buildInvitationEmail(p: InvitationParams): { subject: string; bo
     const body = `Hi ${firstName},
 
 Your password for the technical assessment portal has been reset. Please use the details below to sign in:
-${loginLines()}
+${loginLines}
 
 ${
   startsAt
@@ -93,9 +87,11 @@ As part of the next step of the selection process, we would require you to:
 
 1. Complete a technical assessment online within ${within}${startingFrom}.
 
-${loginLines(INDENT)}
+1.1 Login details:
+${loginLines}
 
-${INDENT}${opensNote}${datasetNote}You can save and exit at any time and resume later. Your active time is shown on screen; the total time from when you first open the assessment to your submission is also recorded. Please submit before your access expires.
+1.2 Assessment instructions:
+${opensNote}${datasetNote}You can save and exit at any time and resume later. Your active time is shown on screen; the total time from when you first open the assessment to your submission is also recorded. Please submit before your access expires.
 
 2. Please share any example of your past data engineering or analytics project you have worked on. Kindly ensure that all code and/or reports are submitted in PDF format, as other file formats may be blocked by the email server and could affect our assessment of your submission.
 
