@@ -466,4 +466,26 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
     ).rejects.toThrow(/503/);
     expect(modelsHit).toHaveLength(1);
   });
+
+  it('instructs candidates to test code in Databricks Free Edition (no portal runtime) in prompts and mocks', () => {
+    const prompt = buildVariationPrompt({
+      cycleName: '2026-Q3',
+      variationTheme: 'Wellness Goals & Badges',
+      modules: ['steps_nsc', 'badges_healthpoints'],
+      difficulty: 'intern',
+      seed: 99,
+    });
+    expect(prompt).toContain('Databricks Free Edition');
+    expect(prompt).toContain('does not support runtime execution');
+
+    const mock = buildMockVariationPayload({
+      cycleName: '2026-Q3',
+      variationTheme: 'Wellness Goals & Badges',
+      modules: ['steps_nsc', 'badges_healthpoints'],
+      difficulty: 'intern',
+      seed: 99,
+    });
+    expect(mock.assessment_info.intro_md).toContain('Databricks Free Edition');
+    expect(mock.assessment_info.intro_md).toContain('does not support runtime execution');
+  });
 });
