@@ -27,7 +27,8 @@ export class LlmTimeoutError extends Error {
 }
 
 export const MIN_ATTEMPT_BUDGET_MS = 15_000;
-const GEMINI_FALLBACK_PER_ATTEMPT_MS = 55_000;
+export const DEFAULT_SINGLE_ATTEMPT_TIMEOUT_MS = 120_000;
+export const GEMINI_FALLBACK_PER_ATTEMPT_MS = 85_000;
 
 export interface LlmCompletionResult {
   provider: AiProviderName;
@@ -193,7 +194,7 @@ function buildAttemptSignal(
 }
 
 function resolveAttemptTimeout(
-  perAttemptCapMs: number,
+  perAttemptCapMs: number | undefined,
   deadlineMs: number | undefined,
   parentSignal: AbortSignal | undefined,
   label: string,
@@ -201,14 +202,16 @@ function resolveAttemptTimeout(
   if (parentSignal?.aborted) {
     throw new LlmTimeoutError(`${label} cancelled because the overall time budget expired.`);
   }
-  if (deadlineMs === undefined) return perAttemptCapMs;
+  if (deadlineMs === undefined) {
+    return perAttemptCapMs ?? DEFAULT_SINGLE_ATTEMPT_TIMEOUT_MS;
+  }
   const remaining = deadlineMs - Date.now();
   if (remaining < MIN_ATTEMPT_BUDGET_MS) {
     throw new LlmTimeoutError(
       `${label} skipped: only ${Math.max(0, Math.round(remaining / 1000))}s remaining in the overall time budget.`,
     );
   }
-  return Math.min(perAttemptCapMs, remaining);
+  return perAttemptCapMs !== undefined ? Math.min(perAttemptCapMs, remaining) : remaining;
 }
 
 export async function callLlmJson(
@@ -219,7 +222,7 @@ export async function callLlmJson(
 ): Promise<LlmCompletionResult> {
   const model = config.model || DEFAULT_MODELS[config.provider];
   const temperature = config.temperature ?? 0.5;
-  const timeoutMs = config.timeoutMs ?? 75_000;
+  const explicitTimeoutMs = config.timeoutMs;
 
   if (!config.apiKey) {
     throw new Error(`Missing API key for provider "${config.provider}".`);
@@ -232,16 +235,16 @@ export async function callLlmJson(
         ? [requestedModel, ...GEMINI_FALLBACK_MODELS.filter((m) => m !== requestedModel)]
         : [requestedModel];
 
-    // When cascading across multiple Gemini models under a shared deadline, cap each attempt
-    // so a hung primary still leaves budget for a fallback inside the Edge Function limit.
-    const perAttemptCap =
-      config.timeoutMs ?? (modelsToTry.length > 1 && config.deadlineMs ? GEMINI_FALLBACK_PER_ATTEMPT_MS : timeoutMs);
-
     let lastError = 'Gemini request failed.';
     let lastTimedOut = false;
     for (let idx = 0; idx < modelsToTry.length; idx++) {
       const geminiModel = modelsToTry[idx];
       const hasFallback = idx < modelsToTry.length - 1;
+      // When cascading across multiple Gemini models under a shared deadline, cap non-final
+      // attempts so a hung primary still leaves budget for a fallback inside the Edge Function
+      // limit, while single-model and final attempts can use the full remaining deadline budget.
+      const perAttemptCap =
+        explicitTimeoutMs ?? (hasFallback && config.deadlineMs !== undefined ? GEMINI_FALLBACK_PER_ATTEMPT_MS : undefined);
       const attemptMs = resolveAttemptTimeout(
         perAttemptCap,
         config.deadlineMs,
@@ -267,7 +270,11 @@ export async function callLlmJson(
               maxOutputTokens: 32768,
               responseMimeType: 'application/json',
               ...(config.jsonSchema ? { responseJsonSchema: config.jsonSchema } : {}),
-              ...(/^gemini-3/i.test(geminiModel) ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
+              ...(/^gemini-3/i.test(geminiModel)
+                ? { thinkingConfig: { thinkingLevel: 'low' } }
+                : /^gemini-2\.5-(flash|pro)/i.test(geminiModel)
+                  ? { thinkingConfig: { thinkingBudget: 1024 } }
+                  : {}),
             },
           }),
         });
@@ -280,7 +287,10 @@ export async function callLlmJson(
         const hasBudgetForFallback =
           !config.signal?.aborted &&
           (config.deadlineMs === undefined || config.deadlineMs - Date.now() >= MIN_ATTEMPT_BUDGET_MS);
-        if (hasFallback && hasBudgetForFallback) continue;
+        if (hasFallback && hasBudgetForFallback) {
+          console.warn(`[llm] ${lastError}; falling back to ${modelsToTry[idx + 1]}`);
+          continue;
+        }
         if (timedOut) throw new LlmTimeoutError(lastError);
         throw new Error(lastError);
       }
@@ -298,6 +308,7 @@ export async function callLlmJson(
             hasFallback &&
             hasBudgetForFallback
           ) {
+            console.warn(`[llm] ${geminiModel} returned HTTP ${res.status}; falling back to ${modelsToTry[idx + 1]}`);
             continue;
           }
           if (res.status === 504) throw new LlmTimeoutError(lastError);
@@ -334,7 +345,7 @@ export async function callLlmJson(
   }
 
   if (config.provider === 'openai') {
-    const attemptMs = resolveAttemptTimeout(timeoutMs, config.deadlineMs, config.signal, `OpenAI (${model})`);
+    const attemptMs = resolveAttemptTimeout(explicitTimeoutMs, config.deadlineMs, config.signal, `OpenAI (${model})`);
     const attempt = buildAttemptSignal(attemptMs, config.signal);
     let res: Response;
     try {
@@ -391,7 +402,7 @@ export async function callLlmJson(
   }
 
   if (config.provider === 'anthropic') {
-    const attemptMs = resolveAttemptTimeout(timeoutMs, config.deadlineMs, config.signal, `Anthropic (${model})`);
+    const attemptMs = resolveAttemptTimeout(explicitTimeoutMs, config.deadlineMs, config.signal, `Anthropic (${model})`);
     const attempt = buildAttemptSignal(attemptMs, config.signal);
     let res: Response;
     try {

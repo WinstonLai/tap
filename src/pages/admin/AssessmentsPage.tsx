@@ -43,6 +43,7 @@ export default function AssessmentsPage() {
   const [modelOverride, setModelOverride] = useState('');
   const [customInstructions, setCustomInstructions] = useState('');
   const [generating, setGenerating] = useState(false);
+  const [wizardError, setWizardError] = useState<string | null>(null);
   const [cloningId, setCloningId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
@@ -103,7 +104,7 @@ export default function AssessmentsPage() {
 
   const handleGenerate = async (e: FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setWizardError(null);
     setGenerating(true);
     try {
       const { data, error: fnErr } = await supabase.functions.invoke('ai-generate-assessment', {
@@ -121,13 +122,13 @@ export default function AssessmentsPage() {
         },
       });
       if (fnErr || !data?.assessment) {
-        setError(await errorMessage(fnErr ?? data?.error ?? 'AI generation failed'));
+        setWizardError(await errorMessage(fnErr ?? data?.error ?? 'AI generation failed'));
         return;
       }
       setWizardOpen(false);
       navigate(`/admin/assessments/${(data.assessment as Assessment).id}`);
     } catch (err) {
-      setError(await errorMessage(err));
+      setWizardError(await errorMessage(err));
     } finally {
       setGenerating(false);
     }
@@ -217,7 +218,7 @@ export default function AssessmentsPage() {
               Generate fresh Healthy 365 assessment variations, model answers, rubrics, and realistic sample CSV datasets for each recruitment cycle.
             </p>
           </div>
-          <Button onClick={() => setWizardOpen(true)}>✨ Generate Healthy 365 Variation with AI</Button>
+          <Button onClick={() => { setWizardError(null); setWizardOpen(true); }}>✨ Generate Healthy 365 Variation with AI</Button>
         </div>
 
         {error && <div className="mb-4"><Alert tone="rose">{error}</Alert></div>}
@@ -230,7 +231,7 @@ export default function AssessmentsPage() {
             <p className="mx-auto mt-2 max-w-md text-sm text-slate-500">
               Use the AI Studio to generate your first Healthy 365 Data Engineering assessment (13 questions, 100 marks, model answers, keyword rubrics, and realistic sample CSVs) or seed one via <code>npm run ai:generate</code>.
             </p>
-            <Button className="mt-5" onClick={() => setWizardOpen(true)}>
+            <Button className="mt-5" onClick={() => { setWizardError(null); setWizardOpen(true); }}>
               ✨ Generate first variation with AI
             </Button>
           </div>
@@ -305,7 +306,7 @@ export default function AssessmentsPage() {
         maxWidth="max-w-2xl"
       >
         <form onSubmit={handleGenerate} className="space-y-4">
-          {error && <Alert tone="rose">{error}</Alert>}
+          {wizardError && <Alert tone="rose">{wizardError}</Alert>}
 
           {aiStatus && aiStatus.configuredProviders.length === 0 && (
             <Alert tone="amber">

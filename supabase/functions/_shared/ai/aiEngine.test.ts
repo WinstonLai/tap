@@ -1,11 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
 import { synthesizeHealthy365Dataset } from './healthy365DataGen';
 import { checkRegexSafety, normalizeGeneratedPayload, validateGeneratedAssessment, validateQuestion } from './validator';
 import { isHealthy365ModuleId } from './healthy365Domain';
 import { buildMockVariationPayload } from './mockVariation';
 import { buildZip } from './zipBuilder';
-import { callLlmJson, DEFAULT_MODELS, extractJsonObject, LlmTimeoutError } from './llmProviders';
+import {
+  callLlmJson,
+  DEFAULT_MODELS,
+  extractJsonObject,
+  GEMINI_FALLBACK_PER_ATTEMPT_MS,
+  LlmTimeoutError,
+} from './llmProviders';
 import { ASSESSMENT_JSON_SCHEMA, buildMarkBlueprint, buildVariationPrompt } from './promptBuilder';
 
 describe('Healthy 365 AI & Synthetic Data Engine', () => {
@@ -465,5 +471,87 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
       ),
     ).rejects.toThrow(/503/);
     expect(modelsHit).toHaveLength(1);
+  });
+
+  it('honors full deadlineMs for single-model overrides and caps Gemini 2.5 thinkingBudget', async () => {
+    vi.useFakeTimers();
+    try {
+      const seenBodies: string[] = [];
+      // Simulate a custom Gemini 2.5 Pro override taking 90s inside a 120s deadline (previously aborted at 75s)
+      const slowFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+        seenBodies.push(String(init?.body ?? ''));
+        return await new Promise<Response>((resolve, reject) => {
+          const t = setTimeout(() => {
+            resolve(
+              new Response(
+                JSON.stringify({
+                  candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }],
+                }),
+              ),
+            );
+          }, 90_000);
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(t);
+              reject(init.signal?.reason ?? new Error('aborted'));
+            },
+            { once: true },
+          );
+        });
+      }) as typeof fetch;
+
+      const promise = callLlmJson(
+        {
+          provider: 'gemini',
+          apiKey: 'k',
+          model: 'gemini-2.5-pro',
+          deadlineMs: Date.now() + 120_000,
+        },
+        'sys',
+        'usr',
+        slowFetch,
+      );
+      await vi.advanceTimersByTimeAsync(90_000);
+      const res = await promise;
+      expect(res.model).toBe('gemini-2.5-pro');
+      expect(extractJsonObject(res.rawText)).toEqual({ ok: true });
+      expect(JSON.parse(seenBodies[0]).generationConfig.thinkingConfig).toEqual({ thinkingBudget: 1024 });
+
+      // Default Gemini cascade gives primary GEMINI_FALLBACK_PER_ATTEMPT_MS (85s) before falling back
+      expect(GEMINI_FALLBACK_PER_ATTEMPT_MS).toBe(85_000);
+      const cascadeUrls: string[] = [];
+      const cascadeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        const s = String(url);
+        cascadeUrls.push(s);
+        if (s.includes('gemini-3.6-flash')) {
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              'abort',
+              () => reject(init.signal?.reason ?? new Error('aborted')),
+              { once: true },
+            );
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"fallback":true}' }] } }],
+          }),
+        );
+      }) as typeof fetch;
+
+      const cascadePromise = callLlmJson(
+        { provider: 'gemini', apiKey: 'k', deadlineMs: Date.now() + 120_000 },
+        'sys',
+        'usr',
+        cascadeFetch,
+      );
+      await vi.advanceTimersByTimeAsync(85_000);
+      const cascadeRes = await cascadePromise;
+      expect(cascadeUrls).toHaveLength(2);
+      expect(cascadeRes.model).toBe('gemini-3.8-flash');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -182,6 +182,9 @@ Deno.serve(async (req) => {
         const deadlineMs = startedAt + GENERATE_VARIATION_LLM_BUDGET_MS;
 
         // Stage 1: LLM Structured Generation (shares one overall deadline across any fallbacks)
+        console.log(
+          `[ai-generate] stage1 start provider=${resolved.provider} model=${model} questions=${questionCount} modules=${modules.join(',')}`,
+        );
         const prompt = buildVariationPrompt({
           cycleName,
           variationTheme,
@@ -191,6 +194,9 @@ Deno.serve(async (req) => {
           seed,
           customInstructions,
         });
+        console.log(
+          `[ai-generate] regenerate_question start provider=${resolved.provider} model=${model} questionId=${questionId}`,
+        );
         const llmRes = await callLlmJson(
           {
             provider: resolved.provider,
@@ -393,6 +399,9 @@ Deno.serve(async (req) => {
           instructions,
         );
 
+        console.log(
+          `[ai-generate] regenerate_question start provider=${resolved.provider} model=${model} questionId=${questionId}`,
+        );
         const llmRes = await callLlmJson(
           {
             provider: resolved.provider,
@@ -562,14 +571,16 @@ Deno.serve(async (req) => {
     }
   } catch (e) {
     if (e instanceof LlmTimeoutError) {
+      const detail = sanitizeErrorMessage(e);
+      console.error(`[ai-generate] timeout: ${detail}`);
       return json(
         {
-          error:
-            'AI generation timed out before completing (Edge Function deadline reached). Try fewer questions, switch AI provider/model, or retry.',
+          error: `AI generation timed out before completing (${detail}). Try fewer questions, switch AI provider/model, or retry.`,
         },
         504,
       );
     }
+    console.error(`[ai-generate] error: ${sanitizeErrorMessage(e)}`);
     return json({ error: sanitizeErrorMessage(e) }, 500);
   }
 });
