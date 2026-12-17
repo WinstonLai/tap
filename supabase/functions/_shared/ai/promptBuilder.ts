@@ -64,7 +64,8 @@ Critical quality rules:
    - "diagram_plus_text" for ERD and Star Schema / dimensional modelling questions (candidates draw in Excalidraw and explain in text)
    - "code" for SQL / PySpark engineering questions (provide clean SQL and/or PySpark in model_answer_md)
 7. Never put confidential hints or anomaly exact counts inside prompt_md; candidates must discover data quality issues by inspecting the sample CSVs.
-8. Inside SQL and PySpark code snippets in model_answer_md, prefer single quotes ('...') over double quotes so JSON escaping stays clean and concise.`;
+8. Inside SQL and PySpark code snippets in model_answer_md, prefer single quotes ('...') over double quotes so JSON escaping stays clean and concise.
+9. Always refer to "Databricks Free Edition" (never the legacy name "Databricks Community Edition").`;
 
 const RUBRIC_ITEM_JSON_SCHEMA = {
   type: 'object',
@@ -270,7 +271,7 @@ Return STRICT JSON with this exact top-level shape:
 {
   "assessment_info": {
     "title": "Healthy 365 Data Engineering Assessment — <short variation title>",
-    "intro_md": "## Scenario\\n... (explain the Healthy 365 context, candidate expectations, time guidance, high-level list of provided CSVs without revealing planted anomalies, and a guideline noting that the web portal code editor does not support runtime execution and encouraging candidates to set up Databricks Free Edition to run and test their SQL/PySpark code before pasting confirmed code into the portal)"
+    "intro_md": "## Scenario\\n... (explain the Healthy 365 context, candidate expectations, time guidance, high-level list of provided CSVs without revealing planted anomalies, and a guideline noting that the web portal code editor does not support runtime execution and encouraging candidates to set up Databricks Free Edition — never call it Databricks Community Edition — to run and test their SQL/PySpark code before pasting confirmed code into the portal)"
   },
   "sections": {
     "A": "Section A: Data Exploration & Quality",

@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { DATA_BUCKET, errorMessage, supabase } from '../../lib/supabase';
-import { withCodeEditorGuideline } from '../../lib/candidateInstructions';
+import { normalizeDatabricksEdition, withCodeEditorGuideline } from '../../lib/candidateInstructions';
 import type { AnswerKey, Assessment, GenerationLog, Question, RubricItem } from '../../lib/types';
 import {
   HEALTHY365_MODULES,
@@ -82,7 +82,7 @@ export default function AssessmentDetailPage() {
       setAssessment(a);
       setEditTitle(a.title);
       setEditCycle(a.cycle_name);
-      setEditIntro(a.intro_md);
+      setEditIntro(normalizeDatabricksEdition(a.intro_md));
       setQuestions((qRes.data ?? []) as Question[]);
       setKeys(Object.fromEntries(((kRes.data ?? []) as AnswerKey[]).map((k) => [k.question_id, k])));
       setGenLog((logRes.data as GenerationLog | null) ?? null);
@@ -132,12 +132,13 @@ export default function AssessmentDetailPage() {
     setBusyAction('save-overview');
     setError(null);
     try {
+      const normalizedIntro = normalizeDatabricksEdition(editIntro);
       const { data, error: updErr } = await supabase
         .from('assessments')
         .update({
           title: editTitle.trim(),
           cycle_name: editCycle.trim(),
-          intro_md: editIntro,
+          intro_md: normalizedIntro,
           total_marks: validation?.totalMarks ?? assessment.total_marks,
         })
         .eq('id', assessment.id)
@@ -147,6 +148,7 @@ export default function AssessmentDetailPage() {
         setError(await errorMessage(updErr));
         return;
       }
+      setEditIntro(normalizedIntro);
       setAssessment(data as Assessment);
       setNotice('Overview saved.');
     } catch (e) {
@@ -167,7 +169,7 @@ export default function AssessmentDetailPage() {
         const hasUnsavedOverview =
           editTitle.trim() !== assessment.title ||
           editCycle.trim() !== assessment.cycle_name ||
-          editIntro !== assessment.intro_md;
+          editIntro !== normalizeDatabricksEdition(assessment.intro_md);
         if (hasUnsavedOverview) {
           setError('Please save your overview changes before publishing.');
           return;
@@ -200,11 +202,13 @@ export default function AssessmentDetailPage() {
     setError(null);
     setModalError(null);
     try {
+      const normalizedDbIntro = normalizeDatabricksEdition(assessment.intro_md);
       const { data, error: updErr } = await supabase
         .from('assessments')
         .update({
           status: nextStatus,
           ...(validation && validation.totalMarks > 0 ? { total_marks: validation.totalMarks } : {}),
+          ...(normalizedDbIntro !== assessment.intro_md ? { intro_md: normalizedDbIntro } : {}),
         })
         .eq('id', assessment.id)
         .select()

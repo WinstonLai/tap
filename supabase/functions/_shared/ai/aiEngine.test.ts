@@ -503,6 +503,20 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
     });
     expect(mock.assessment_info.intro_md).toContain('Databricks Free Edition');
     expect(mock.assessment_info.intro_md).toContain('does not support runtime execution');
+
+    const normalized = normalizeGeneratedPayload(
+      {
+        ...mock,
+        assessment_info: {
+          ...mock.assessment_info,
+          intro_md:
+            '*Note: Candidates are encouraged to use Databricks Community Edition to test and verify their SQL and PySpark code.*',
+        },
+      },
+      ['steps_nsc'],
+    );
+    expect(normalized.assessment_info.intro_md).toContain('Databricks Free Edition');
+    expect(normalized.assessment_info.intro_md).not.toContain('Databricks Community Edition');
   });
 
   it('honors full deadlineMs for single-model overrides and caps Gemini 2.5 thinkingBudget', async () => {

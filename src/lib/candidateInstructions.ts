@@ -8,16 +8,26 @@ const GUIDELINES_HEADING_RE =
   /\b(guideline|guidelines|instruction|instructions|expectation|expectations|note|notes|rule|rules)\b/i;
 
 /**
+ * Replaces legacy "Databricks Community Edition" wording (any casing / inline whitespace)
+ * with "Databricks Free Edition".
+ */
+export function normalizeDatabricksEdition(text: string): string {
+  return text.replace(/\bDatabricks\s+Community\s+Edition\b/gi, 'Databricks Free Edition');
+}
+
+/**
  * Appends the Databricks Free Edition / no-runtime code editor guideline to an assessment's
- * `intro_md` when not already mentioned, preserving existing markdown structure cleanly.
+ * `intro_md` when not already mentioned, and normalizes any legacy "Databricks Community Edition"
+ * wording to "Databricks Free Edition" while preserving existing markdown structure cleanly.
  */
 export function withCodeEditorGuideline(introMd: string): string {
-  const normalized = introMd.replace(/\r\n/g, '\n').trimEnd();
+  const updated = normalizeDatabricksEdition(introMd);
+  const normalized = updated.replace(/\r\n/g, '\n').trimEnd();
   if (!normalized) {
     return `## Code Editor & Testing\n\n- ${CODE_EDITOR_GUIDELINE}`;
   }
   if (/\bdatabricks\b/i.test(normalized)) {
-    return introMd;
+    return updated;
   }
 
   const headings = [...normalized.matchAll(/^(#{1,6})\s+(.+)$/gm)];

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { errorMessage, supabase } from '../../lib/supabase';
+import { normalizeDatabricksEdition } from '../../lib/candidateInstructions';
 import { fetchAllRows } from '../../lib/paginate';
 import type { AnswerKey, Assessment, Candidate, Question } from '../../lib/types';
 import {
@@ -154,7 +155,7 @@ export default function AssessmentsPage() {
           slug: newSlug,
           cycle_name: `${source.cycle_name} (Copy)`,
           title: `${source.title} (Draft Copy)`,
-          intro_md: source.intro_md,
+          intro_md: normalizeDatabricksEdition(source.intro_md),
           domain_modules: source.domain_modules,
           sample_data_path: null,
           sample_data_files: [],
