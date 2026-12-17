@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { convertToExcalidrawElements, Excalidraw } from '@excalidraw/excalidraw';
-import type { ExcalidrawImperativeAPI, LibraryItems } from '@excalidraw/excalidraw/types';
+import type { LibraryItems } from '@excalidraw/excalidraw/types';
 import '@excalidraw/excalidraw/index.css';
 import type { DiagramScene } from '../lib/types';
-import { configureExcalidrawAssets } from '../lib/excalidrawAssets';
+import { configureExcalidrawAssets, useExcalidrawMount } from '../lib/excalidrawAssets';
 import { sanitizeDiagramScene } from '../lib/diagramScene';
 import { registerDiagramFlusher } from '../lib/diagramFlush';
 import { useTheme } from '../lib/theme';
@@ -24,6 +24,7 @@ import {
   type ErdKeyKind,
   type ErdTableKind,
 } from '../lib/erdShapes';
+import { MaximizeIcon, MinimizeIcon } from './icons';
 import { Button, Modal } from './ui';
 
 configureExcalidrawAssets();
@@ -73,26 +74,22 @@ function CrowFootGlyph({ id }: { id: CrowFootCardinality }) {
   );
 }
 
-function MaximizeIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
-      <path d="M15 3h6v6" />
-      <path d="M9 21H3v-6" />
-      <path d="M21 3l-7 7" />
-      <path d="M3 21l7-7" />
-    </svg>
-  );
-}
-
-function MinimizeIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
-      <path d="M4 14h6v6" />
-      <path d="M20 10h-6V4" />
-      <path d="M14 10l7-7" />
-      <path d="M3 21l7-7" />
-    </svg>
-  );
+function fingerprintRawOnChange(
+  elements: readonly Record<string, unknown>[] | unknown,
+  appState?: Record<string, unknown>,
+  files?: Record<string, unknown>,
+): string {
+  const elParts: string[] = [];
+  if (Array.isArray(elements)) {
+    for (const raw of elements) {
+      if (!raw || typeof raw !== 'object' || (raw as Record<string, unknown>).isDeleted) continue;
+      const el = raw as Record<string, unknown>;
+      elParts.push(`${String(el.id ?? '')}:${String(el.version ?? '')}:${String(el.versionNonce ?? '')}`);
+    }
+  }
+  const filePart = files && typeof files === 'object' ? Object.keys(files).sort().join(',') : '';
+  const bg = typeof appState?.viewBackgroundColor === 'string' ? appState.viewBackgroundColor : '';
+  return `${elParts.join('|')}#${filePart}#${bg}`;
 }
 
 /**
@@ -100,17 +97,15 @@ function MinimizeIcon() {
  * IMPORTANT: Excalidraw's unmount swaps in an empty scene before parent cleanup runs, so we NEVER read
  * from the imperative API on unmount. Instead, we always persist from the latest `onChange` snapshot.
  */
-export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }: DiagramEditorProps) {
-  const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
+function DiagramEditor({ initialScene, disabled, onSaveDiagram }: DiagramEditorProps) {
+  const { apiRef, canvasReady, handleExcalidrawAPI } = useExcalidrawMount();
   const latestSceneRef = useRef<DiagramScene | null>(initialScene);
   const dirtyRef = useRef(false);
   const timerRef = useRef<number | null>(null);
   const onSaveRef = useRef(onSaveDiagram);
   onSaveRef.current = onSaveDiagram;
-  const readyScheduledRef = useRef(false);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [canvasReady, setCanvasReady] = useState(false);
 
   // ERD helper UI state
   const [activeCardinality, setActiveCardinality] = useState<CrowFootCardinality | null>(null);
@@ -147,35 +142,20 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
     }
   }, []);
 
-  const readyRafRef = useRef<[number, number]>([0, 0]);
-  const mountedRef = useRef(true);
-
   const fingerprintScene = (scene: DiagramScene | null | undefined): string => {
     if (!scene || !Array.isArray(scene.elements)) return '';
-    const elPart = scene.elements
-      .map((el) => `${String(el.id ?? '')}:${String(el.version ?? '')}:${String(el.versionNonce ?? '')}`)
-      .join('|');
-    const filePart = Object.keys(scene.files ?? {}).sort().join(',');
-    const bg = typeof scene.appState?.viewBackgroundColor === 'string' ? scene.appState.viewBackgroundColor : '';
-    return `${elPart}#${filePart}#${bg}`;
+    return fingerprintRawOnChange(scene.elements, scene.appState, scene.files);
   };
 
-  const lastCommittedFingerprintRef = useRef<string>(
-    fingerprintScene(
-      initialScene
-        ? sanitizeDiagramScene(initialScene.elements, initialScene.appState, initialScene.files)
-        : null,
-    ),
+  const initialSanitizedFp = fingerprintScene(
+    initialScene
+      ? sanitizeDiagramScene(initialScene.elements, initialScene.appState, initialScene.files)
+      : null,
   );
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (readyRafRef.current[0]) window.cancelAnimationFrame(readyRafRef.current[0]);
-      if (readyRafRef.current[1]) window.cancelAnimationFrame(readyRafRef.current[1]);
-    };
-  }, []);
+  const lastCommittedFingerprintRef = useRef<string>(initialSanitizedFp);
+  const lastRawFingerprintRef = useRef<string>(
+    initialScene ? fingerprintRawOnChange(initialScene.elements, initialScene.appState, initialScene.files) : '',
+  );
 
   const scheduleCommit = () => {
     dirtyRef.current = true;
@@ -270,6 +250,9 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
       api.getFiles() as unknown as Record<string, unknown>,
     );
     latestSceneRef.current = nextScene;
+    const fp = fingerprintScene(nextScene);
+    lastCommittedFingerprintRef.current = fp;
+    lastRawFingerprintRef.current = fp;
     setCanvasTables(listCanvasErdTables(nextScene.elements));
     scheduleCommit();
     setTableModalOpen(false);
@@ -342,6 +325,9 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
       api.getFiles() as unknown as Record<string, unknown>,
     );
     latestSceneRef.current = nextScene;
+    const fp = fingerprintScene(nextScene);
+    lastCommittedFingerprintRef.current = fp;
+    lastRawFingerprintRef.current = fp;
     scheduleCommit();
     setLinkModalOpen(false);
   };
@@ -362,12 +348,6 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
-
-  // Guarantee canvas becomes visible even if excalidrawAPI fires unusually slowly.
-  useEffect(() => {
-    const fallback = window.setTimeout(() => setCanvasReady(true), 450);
-    return () => window.clearTimeout(fallback);
-  }, []);
 
   // Lock page scroll while full-screen, handle Escape cleanly (without interrupting Excalidraw edits/tools),
   // and refresh Excalidraw viewport offsets.
@@ -539,17 +519,7 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
         )}
         <div className={`h-full w-full transition-opacity duration-150 ${canvasReady ? 'opacity-100' : 'opacity-0'}`}>
           <Excalidraw
-            excalidrawAPI={(api) => {
-              apiRef.current = api;
-              if (!readyScheduledRef.current) {
-                readyScheduledRef.current = true;
-                readyRafRef.current[0] = window.requestAnimationFrame(() => {
-                  readyRafRef.current[1] = window.requestAnimationFrame(() => {
-                    if (mountedRef.current) setCanvasReady(true);
-                  });
-                });
-              }
-            }}
+            excalidrawAPI={handleExcalidrawAPI}
             theme={theme}
             viewModeEnabled={Boolean(disabled)}
             aiEnabled={false}
@@ -560,18 +530,21 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
             initialData={initialData}
             onChange={(elements, appState, files) => {
               if (disabled) return;
-              const nextScene = sanitizeDiagramScene(
-                elements as readonly Record<string, unknown>[],
-                appState as unknown as Record<string, unknown>,
-                files as unknown as Record<string, unknown>,
-              );
+              const rawElements = elements as readonly Record<string, unknown>[];
+              const rawAppState = appState as unknown as Record<string, unknown>;
+              const rawFiles = files as unknown as Record<string, unknown>;
+              // Fast-path 60fps pan / zoom / hover / selection frames before sanitizing or scanning ERD tables
+              const rawFp = fingerprintRawOnChange(rawElements, rawAppState, rawFiles);
+              if (rawFp === lastRawFingerprintRef.current) return;
+              lastRawFingerprintRef.current = rawFp;
+
+              const nextScene = sanitizeDiagramScene(rawElements, rawAppState, rawFiles);
               const detected = listCanvasErdTables(nextScene.elements);
               setCanvasTables((prev) =>
                 prev.length === detected.length && prev.every((t, i) => t.id === detected[i]?.id && t.name === detected[i]?.name)
                   ? prev
                   : detected,
               );
-              // Ignore mount / pan / zoom / selection onChange events when no elements or files actually changed
               const fp = fingerprintScene(nextScene);
               if (fp === lastCommittedFingerprintRef.current) return;
               lastCommittedFingerprintRef.current = fp;
@@ -803,3 +776,5 @@ export default function DiagramEditor({ initialScene, disabled, onSaveDiagram }:
     </div>
   );
 }
+
+export default memo(DiagramEditor);

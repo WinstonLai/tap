@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { renderMarkdownHtml } from '../lib/markdown';
+import type { AssessmentStatus } from '../lib/types';
 
 export function Button({
   variant = 'primary',
@@ -236,11 +237,16 @@ export function ConfirmModal({
   );
 }
 
-export function Markdown({ md, className = '' }: { md: string; className?: string }) {
+export function assessmentStatusTone(status: AssessmentStatus): 'emerald' | 'amber' | 'slate' {
+  return status === 'published' ? 'emerald' : status === 'draft' ? 'amber' : 'slate';
+}
+
+export const Markdown = /*#__PURE__*/ memo(function Markdown({ md, className = '' }: { md: string; className?: string }) {
+  const html = useMemo(() => ({ __html: renderMarkdownHtml(md) }), [md]);
   return (
     <div
       className={`prose prose-sm max-w-none prose-slate dark:prose-invert prose-pre:bg-code-bg prose-pre:text-code-fg ${className}`}
-      dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(md) }}
+      dangerouslySetInnerHTML={html}
     />
   );
-}
+});

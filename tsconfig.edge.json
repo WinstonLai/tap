@@ -5,6 +5,7 @@
   },
   "include": [
     "types/deno-edge.d.ts",
+    "supabase/functions/_shared/edgeAdmin.ts",
     "supabase/functions/_shared/ai",
     "supabase/functions/admin-candidates",
     "supabase/functions/ai-generate-assessment"

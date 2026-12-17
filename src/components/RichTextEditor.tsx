@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { EditorContent, useEditor, useEditorState, type JSONContent } from '@tiptap/react';
 import { createTiptapExtensions } from '../lib/tiptapExtensions';
 
@@ -9,7 +9,7 @@ export interface RichTextEditorProps {
   onChange: (payload: { json: JSONContent }) => void;
 }
 
-export default function RichTextEditor({ value, disabled, onChange }: RichTextEditorProps) {
+function RichTextEditor({ value, disabled, onChange }: RichTextEditorProps) {
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const extensions = useMemo(() => createTiptapExtensions(), []);
@@ -179,3 +179,5 @@ export default function RichTextEditor({ value, disabled, onChange }: RichTextEd
     </div>
   );
 }
+
+export default memo(RichTextEditor);

@@ -44,57 +44,70 @@ export const DEFAULT_MODELS: Record<AiProviderName, string> = {
 
 export const GEMINI_FALLBACK_MODELS = ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'] as const;
 
+function isHexChar(code: number): boolean {
+  return (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x46) || (code >= 0x61 && code <= 0x66);
+}
+
+function isFourHexDigits(input: string, start: number): boolean {
+  return (
+    start + 4 <= input.length &&
+    isHexChar(input.charCodeAt(start)) &&
+    isHexChar(input.charCodeAt(start + 1)) &&
+    isHexChar(input.charCodeAt(start + 2)) &&
+    isHexChar(input.charCodeAt(start + 3))
+  );
+}
+
 /** Repairs common LLM JSON syntax slips (unescaped regex backslashes like \d/\s/\w/\., raw control chars in strings, trailing commas). */
 function sanitizeLlmJson(input: string): string {
-  let out = '';
+  const parts: string[] = [];
+  let chunkStart = 0;
   let inString = false;
   for (let i = 0; i < input.length; i++) {
     const ch = input[i];
     if (!inString) {
       if (ch === '"') {
         inString = true;
-        out += ch;
       } else if (ch === ',') {
         let j = i + 1;
         while (j < input.length && /\s/.test(input[j])) j++;
         if (input[j] === '}' || input[j] === ']') {
-          continue;
+          if (chunkStart < i) parts.push(input.slice(chunkStart, i));
+          chunkStart = i + 1;
         }
-        out += ch;
-      } else {
-        out += ch;
       }
       continue;
     }
 
     if (ch === '"') {
       inString = false;
-      out += ch;
     } else if (ch === '\\') {
       const next = input[i + 1];
       if (next && '"\\/bfnrt'.includes(next)) {
-        out += ch + next;
         i++;
-      } else if (next === 'u' && /^[0-9a-fA-F]{4}$/.test(input.slice(i + 2, i + 6))) {
-        out += input.slice(i, i + 6);
+      } else if (next === 'u' && isFourHexDigits(input, i + 2)) {
         i += 5;
       } else {
         // Invalid JSON escape (e.g. \d, \s, \w, \., \() — preserve as literal backslash.
-        out += '\\\\';
+        if (chunkStart < i) parts.push(input.slice(chunkStart, i));
+        parts.push('\\\\');
+        chunkStart = i + 1;
       }
-    } else if (ch === '\n') {
-      out += '\\n';
-    } else if (ch === '\r') {
-      out += '\\r';
-    } else if (ch === '\t') {
-      out += '\\t';
-    } else if (ch.charCodeAt(0) < 0x20) {
-      out += `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`;
     } else {
-      out += ch;
+      const code = ch.charCodeAt(0);
+      if (code < 0x20) {
+        if (chunkStart < i) parts.push(input.slice(chunkStart, i));
+        if (ch === '\n') parts.push('\\n');
+        else if (ch === '\r') parts.push('\\r');
+        else if (ch === '\t') parts.push('\\t');
+        else parts.push(`\\u${code.toString(16).padStart(4, '0')}`);
+        chunkStart = i + 1;
+      }
     }
   }
-  return out;
+  if (chunkStart === 0) return input;
+  if (chunkStart < input.length) parts.push(input.slice(chunkStart));
+  return parts.join('');
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -153,34 +166,42 @@ function findBalancedJsonObjects(text: string): string[] {
 /** Extracts a JSON object from raw LLM output (handles bare JSON, outer ```json fences, embedded code blocks, and common escape slips). */
 export function extractJsonObject<T = unknown>(rawText: string): T {
   const trimmed = rawText.trim();
+  let lastErr = 'Empty response';
+  const tried = new Set<string>();
+  const attempt = (slice: string): { ok: true; value: T } | { ok: false } => {
+    if (tried.has(slice)) return { ok: false };
+    tried.add(slice);
+    const res = tryParseJson<T>(slice);
+    if (res.ok) return res;
+    lastErr = res.err;
+    return { ok: false };
+  };
+
   // 1. Parse bare JSON first so markdown code fences INSIDE string values (e.g. ```sql ... ```) are never misread.
-  const direct = tryParseJson<T>(trimmed);
+  const direct = attempt(trimmed);
   if (direct.ok) return direct.value;
 
   // 2. Strip outer markdown code fence only when the entire response is wrapped in one.
   const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*)\s*```$/i);
   const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
   if (fenceMatch) {
-    const fenced = tryParseJson<T>(candidate);
+    const fenced = attempt(candidate);
     if (fenced.ok) return fenced.value;
   }
 
   // 3. Fallback: try balanced `{ ... }` objects (largest first so commentary like `{user_id}` never breaks extraction)
-  let lastErr = direct.err;
   const balanced = findBalancedJsonObjects(candidate).sort((a, b) => b.length - a.length);
   for (const slice of balanced) {
-    const parsed = tryParseJson<T>(slice);
+    const parsed = attempt(slice);
     if (parsed.ok) return parsed.value;
-    lastErr = parsed.err;
   }
 
   // 4. Last resort: outermost `{ ... }`
   const start = candidate.indexOf('{');
   const end = candidate.lastIndexOf('}');
   if (start >= 0 && end > start) {
-    const sliced = tryParseJson<T>(candidate.slice(start, end + 1));
+    const sliced = attempt(candidate.slice(start, end + 1));
     if (sliced.ok) return sliced.value;
-    lastErr = sliced.err;
   }
 
   const posMatch = lastErr.match(/position\s+(\d+)/i);
@@ -192,14 +213,34 @@ export function extractJsonObject<T = unknown>(rawText: string): T {
   throw new Error(`LLM response did not contain valid JSON (length=${trimmed.length}, ${lastErr}; near: "${excerpt}").`);
 }
 
-function redactSecret(message: string, secret: string): string {
+export function redactSecrets(message: string, secrets: readonly string[]): string {
   let out = message.replace(/([?&]key=)[^&\s)]+/gi, '$1[REDACTED]');
-  if (secret && secret.length >= 6) {
-    out = out.split(secret).join('[REDACTED]');
-    const encoded = encodeURIComponent(secret);
-    if (encoded !== secret) out = out.split(encoded).join('[REDACTED]');
+  for (const secret of secrets) {
+    if (secret && secret.length >= 6) {
+      out = out.split(secret).join('[REDACTED]');
+      const encoded = encodeURIComponent(secret);
+      if (encoded !== secret) out = out.split(encoded).join('[REDACTED]');
+    }
   }
   return out;
+}
+
+function redactSecret(message: string, secret: string): string {
+  return redactSecrets(message, [secret]);
+}
+
+/** Resolves model precedence: explicit override -> `<PROVIDER>_MODEL` -> `AI_MODEL` (only for default provider) -> `DEFAULT_MODELS`. */
+export function resolveProviderModel(
+  provider: AiProviderName,
+  envDefaultProvider: string,
+  getEnv: (name: string) => string | undefined,
+  explicitModel?: string,
+): string {
+  const trimmedExplicit = explicitModel?.trim();
+  if (trimmedExplicit) return trimmedExplicit;
+  const providerModelEnv = getEnv(`${provider.toUpperCase()}_MODEL`)?.trim();
+  const genericModelEnv = provider === envDefaultProvider ? getEnv('AI_MODEL')?.trim() : undefined;
+  return providerModelEnv || genericModelEnv || DEFAULT_MODELS[provider];
 }
 
 function buildAttemptSignal(
@@ -254,6 +295,62 @@ function resolveAttemptTimeout(
   return perAttemptCapMs !== undefined ? Math.min(perAttemptCapMs, remaining) : remaining;
 }
 
+async function runSingleModelJsonRequest(opts: {
+  provider: 'openai' | 'anthropic';
+  label: 'OpenAI' | 'Anthropic';
+  model: string;
+  apiKey: string;
+  url: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown>;
+  explicitTimeoutMs?: number;
+  deadlineMs?: number;
+  signal?: AbortSignal;
+  fetchImpl: typeof fetch;
+  extractText: (data: unknown) => string;
+}): Promise<LlmCompletionResult> {
+  const attemptMs = resolveAttemptTimeout(
+    opts.explicitTimeoutMs,
+    opts.deadlineMs,
+    opts.signal,
+    `${opts.label} (${opts.model})`,
+  );
+  const attempt = buildAttemptSignal(attemptMs, opts.signal);
+  let res: Response;
+  try {
+    res = await opts.fetchImpl(opts.url, {
+      method: 'POST',
+      signal: attempt.signal,
+      headers: opts.headers,
+      body: JSON.stringify(opts.body),
+    });
+  } catch (err) {
+    const timedOut = attempt.didTimeout() || err instanceof LlmTimeoutError;
+    attempt.cleanup();
+    const msg = `${opts.label} request failed: ${redactSecret(err instanceof Error ? err.message : String(err), opts.apiKey)}`;
+    if (timedOut) throw new LlmTimeoutError(msg);
+    throw new Error(msg);
+  }
+  try {
+    if (!res.ok) {
+      const errText = redactSecret(await res.text(), opts.apiKey);
+      const msg = `${opts.label} API error (${res.status}): ${errText.slice(0, 400)}`;
+      if (res.status === 504) throw new LlmTimeoutError(msg);
+      throw new Error(msg);
+    }
+    const data: unknown = await res.json();
+    const rawText = opts.extractText(data);
+    return { provider: opts.provider, model: opts.model, rawText };
+  } catch (err) {
+    if (attempt.didTimeout() && !(err instanceof LlmTimeoutError)) {
+      throw new LlmTimeoutError(`${opts.label} request timed out while reading response (${opts.model}).`);
+    }
+    throw err;
+  } finally {
+    attempt.cleanup();
+  }
+}
+
 export async function callLlmJson(
   config: LlmConfig,
   systemPrompt: string,
@@ -274,6 +371,9 @@ export async function callLlmJson(
       !config.disableFallbacks && (!config.model || requestedModel === DEFAULT_MODELS.gemini)
         ? [requestedModel, ...GEMINI_FALLBACK_MODELS.filter((m) => m !== requestedModel)]
         : [requestedModel];
+    const hasBudgetForFallback = () =>
+      !config.signal?.aborted &&
+      (config.deadlineMs === undefined || config.deadlineMs - Date.now() >= MIN_ATTEMPT_BUDGET_MS);
 
     let lastError = 'Gemini request failed.';
     let lastTimedOut = false;
@@ -324,10 +424,7 @@ export async function callLlmJson(
         lastTimedOut = timedOut;
         const msg = redactSecret(err instanceof Error ? err.message : String(err), config.apiKey);
         lastError = `Gemini request failed (${geminiModel}): ${msg}`;
-        const hasBudgetForFallback =
-          !config.signal?.aborted &&
-          (config.deadlineMs === undefined || config.deadlineMs - Date.now() >= MIN_ATTEMPT_BUDGET_MS);
-        if (hasFallback && hasBudgetForFallback) {
+        if (hasFallback && hasBudgetForFallback()) {
           console.warn(`[llm] ${lastError}; falling back to ${modelsToTry[idx + 1]}`);
           continue;
         }
@@ -339,14 +436,11 @@ export async function callLlmJson(
           const errText = redactSecret(await res.text(), config.apiKey);
           lastError = `Gemini API error (${res.status}): ${errText.slice(0, 400)}`;
           lastTimedOut = res.status === 504;
-          const hasBudgetForFallback =
-            !config.signal?.aborted &&
-            (config.deadlineMs === undefined || config.deadlineMs - Date.now() >= MIN_ATTEMPT_BUDGET_MS);
           // On transient capacity/rate-limit/5xx spikes, try the next fallback model if time budget allows.
           if (
             (res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) &&
             hasFallback &&
-            hasBudgetForFallback
+            hasBudgetForFallback()
           ) {
             console.warn(`[llm] ${geminiModel} returned HTTP ${res.status}; falling back to ${modelsToTry[idx + 1]}`);
             continue;
@@ -380,10 +474,7 @@ export async function callLlmJson(
           lastError = timedOut
             ? `Gemini request timed out while reading response (${geminiModel}).`
             : `Gemini response read failed (${geminiModel}): ${msg}`;
-          const hasBudgetForFallback =
-            !config.signal?.aborted &&
-            (config.deadlineMs === undefined || config.deadlineMs - Date.now() >= MIN_ATTEMPT_BUDGET_MS);
-          if (hasFallback && hasBudgetForFallback) {
+          if (hasFallback && hasBudgetForFallback()) {
             console.warn(`[llm] ${lastError}; falling back to ${modelsToTry[idx + 1]}`);
             continue;
           }
@@ -399,115 +490,76 @@ export async function callLlmJson(
   }
 
   if (config.provider === 'openai') {
-    const attemptMs = resolveAttemptTimeout(explicitTimeoutMs, config.deadlineMs, config.signal, `OpenAI (${model})`);
-    const attempt = buildAttemptSignal(attemptMs, config.signal);
-    let res: Response;
-    try {
-      res = await fetchImpl('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        signal: attempt.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${config.apiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          temperature,
-          max_completion_tokens: 16384,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-        }),
-      });
-    } catch (err) {
-      const timedOut = attempt.didTimeout() || err instanceof LlmTimeoutError;
-      attempt.cleanup();
-      const msg = `OpenAI request failed: ${redactSecret(err instanceof Error ? err.message : String(err), config.apiKey)}`;
-      if (timedOut) throw new LlmTimeoutError(msg);
-      throw new Error(msg);
-    }
-    try {
-      if (!res.ok) {
-        const errText = redactSecret(await res.text(), config.apiKey);
-        const msg = `OpenAI API error (${res.status}): ${errText.slice(0, 400)}`;
-        if (res.status === 504) throw new LlmTimeoutError(msg);
-        throw new Error(msg);
-      }
-      const data = (await res.json()) as {
-        choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
-      };
-      const choice = data.choices?.[0];
-      const rawText = choice?.message?.content ?? '';
-      if (!rawText) throw new Error('OpenAI returned an empty response.');
-      if (choice?.finish_reason === 'length') {
-        throw new Error(`OpenAI (${model}) hit max token limit before completing the JSON response. Try fewer questions or retry.`);
-      }
-      return { provider: 'openai', model, rawText };
-    } catch (err) {
-      if (attempt.didTimeout() && !(err instanceof LlmTimeoutError)) {
-        throw new LlmTimeoutError(`OpenAI request timed out while reading response (${model}).`);
-      }
-      throw err;
-    } finally {
-      attempt.cleanup();
-    }
+    return runSingleModelJsonRequest({
+      provider: 'openai',
+      label: 'OpenAI',
+      model,
+      apiKey: config.apiKey,
+      url: 'https://api.openai.com/v1/chat/completions',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey}`,
+      },
+      body: {
+        model,
+        temperature,
+        max_completion_tokens: 16384,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      },
+      explicitTimeoutMs,
+      deadlineMs: config.deadlineMs,
+      signal: config.signal,
+      fetchImpl,
+      extractText: (raw) => {
+        const data = raw as { choices?: Array<{ finish_reason?: string; message?: { content?: string } }> };
+        const choice = data.choices?.[0];
+        const rawText = choice?.message?.content ?? '';
+        if (!rawText) throw new Error('OpenAI returned an empty response.');
+        if (choice?.finish_reason === 'length') {
+          throw new Error(`OpenAI (${model}) hit max token limit before completing the JSON response. Try fewer questions or retry.`);
+        }
+        return rawText;
+      },
+    });
   }
 
   if (config.provider === 'anthropic') {
-    const attemptMs = resolveAttemptTimeout(explicitTimeoutMs, config.deadlineMs, config.signal, `Anthropic (${model})`);
-    const attempt = buildAttemptSignal(attemptMs, config.signal);
-    let res: Response;
-    try {
-      res = await fetchImpl('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        signal: attempt.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': config.apiKey,
-          'anthropic-version': '2023-06-01',
-        },
-        body: JSON.stringify({
-          model,
-          max_tokens: 16000,
-          temperature,
-          system: systemPrompt,
-          messages: [{ role: 'user', content: userPrompt }],
-        }),
-      });
-    } catch (err) {
-      const timedOut = attempt.didTimeout() || err instanceof LlmTimeoutError;
-      attempt.cleanup();
-      const msg = `Anthropic request failed: ${redactSecret(err instanceof Error ? err.message : String(err), config.apiKey)}`;
-      if (timedOut) throw new LlmTimeoutError(msg);
-      throw new Error(msg);
-    }
-    try {
-      if (!res.ok) {
-        const errText = redactSecret(await res.text(), config.apiKey);
-        const msg = `Anthropic API error (${res.status}): ${errText.slice(0, 400)}`;
-        if (res.status === 504) throw new LlmTimeoutError(msg);
-        throw new Error(msg);
-      }
-      const data = (await res.json()) as {
-        stop_reason?: string;
-        content?: Array<{ type?: string; text?: string }>;
-      };
-      const rawText = data.content?.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('') ?? '';
-      if (!rawText) throw new Error('Anthropic returned an empty response.');
-      if (data.stop_reason === 'max_tokens') {
-        throw new Error(`Anthropic (${model}) hit max_tokens before completing the JSON response. Try fewer questions or retry.`);
-      }
-      return { provider: 'anthropic', model, rawText };
-    } catch (err) {
-      if (attempt.didTimeout() && !(err instanceof LlmTimeoutError)) {
-        throw new LlmTimeoutError(`Anthropic request timed out while reading response (${model}).`);
-      }
-      throw err;
-    } finally {
-      attempt.cleanup();
-    }
+    return runSingleModelJsonRequest({
+      provider: 'anthropic',
+      label: 'Anthropic',
+      model,
+      apiKey: config.apiKey,
+      url: 'https://api.anthropic.com/v1/messages',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': config.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: {
+        model,
+        max_tokens: 16000,
+        temperature,
+        system: systemPrompt,
+        messages: [{ role: 'user', content: userPrompt }],
+      },
+      explicitTimeoutMs,
+      deadlineMs: config.deadlineMs,
+      signal: config.signal,
+      fetchImpl,
+      extractText: (raw) => {
+        const data = raw as { stop_reason?: string; content?: Array<{ type?: string; text?: string }> };
+        const rawText = data.content?.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('') ?? '';
+        if (!rawText) throw new Error('Anthropic returned an empty response.');
+        if (data.stop_reason === 'max_tokens') {
+          throw new Error(`Anthropic (${model}) hit max_tokens before completing the JSON response. Try fewer questions or retry.`);
+        }
+        return rawText;
+      },
+    });
   }
 
   throw new Error(`Unsupported AI provider: ${String(config.provider)}`);

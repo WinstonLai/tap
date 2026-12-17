@@ -19,13 +19,16 @@ export function excalidrawFontsPlugin(): Plugin {
       if (!existsSync(fonts)) {
         throw new Error(`Excalidraw fonts directory not found at ${fonts}. Check @excalidraw/excalidraw installation.`);
       }
-      const walk = (dir: string): string[] =>
-        readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-          e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)],
-        );
+      const walkWoff2 = (dir: string): string[] =>
+        readdirSync(dir, { withFileTypes: true })
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .flatMap((e) => {
+            const full = join(dir, e.name);
+            if (e.isDirectory()) return walkWoff2(full);
+            return e.name.endsWith('.woff2') ? [full] : [];
+          });
       let emitted = 0;
-      for (const file of walk(fonts)) {
-        if (!file.endsWith('.woff2')) continue;
+      for (const file of walkWoff2(fonts)) {
         this.emitFile({
           type: 'asset',
           fileName: `excalidraw-assets/fonts/${relative(fonts, file).split(sep).join('/')}`,

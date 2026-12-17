@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef } from 'react';
+import { memo, useCallback, useMemo, useRef } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import { sql } from '@codemirror/lang-sql';
 import { python } from '@codemirror/lang-python';
@@ -14,7 +14,7 @@ export interface CodeEditorProps {
   onLanguageChange: (lang: CodeLanguage) => void;
 }
 
-export default function CodeEditor({
+function CodeEditor({
   value,
   language,
   disabled,
@@ -71,3 +71,5 @@ export default function CodeEditor({
     </div>
   );
 }
+
+export default memo(CodeEditor);

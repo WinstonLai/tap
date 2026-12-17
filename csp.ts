@@ -56,8 +56,8 @@ export function cspPlugin(): Plugin {
     name: 'inject-csp',
     apply: 'build',
     configResolved(config) {
-      const fromFile = loadEnv(config.mode, config.root, 'VITE_').VITE_SUPABASE_URL;
-      const resolvedUrl = process.env.VITE_SUPABASE_URL?.trim() || fromFile?.trim();
+      const resolvedUrl =
+        process.env.VITE_SUPABASE_URL?.trim() || loadEnv(config.mode, config.root, 'VITE_').VITE_SUPABASE_URL?.trim();
       csp = buildCsp(resolvedUrl);
     },
     transformIndexHtml() {

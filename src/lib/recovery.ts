@@ -1,4 +1,6 @@
 // Determines whether locally cached unsynced edits should override a server answer row.
+import type { Answer } from './types';
+
 export interface LocalPendingEntry<T> {
   patch: T;
   editedAt: number; // epoch ms
@@ -6,6 +8,27 @@ export interface LocalPendingEntry<T> {
   questionId?: string;
   /** Server updated_at observed when the edit was created (clock-skew-safe recovery). */
   baseServerUpdatedAt?: string | null;
+}
+
+export function createEmptyAnswer(
+  candidateId: string,
+  assessmentId: string,
+  questionId: string,
+  updatedAt = new Date().toISOString(),
+): Answer {
+  return {
+    candidate_id: candidateId,
+    assessment_id: assessmentId,
+    question_id: questionId,
+    rich_text_json: null,
+    rich_text_html: null,
+    rich_text_plain: null,
+    code: null,
+    code_language: 'sql',
+    diagram_scene: null,
+    diagram_png: null,
+    updated_at: updatedAt,
+  };
 }
 
 export function shouldApplyRecovered(

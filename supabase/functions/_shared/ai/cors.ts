@@ -10,13 +10,24 @@ function normalizeOrigin(origin: string): string {
   return origin.trim().replace(/\/+$/, '');
 }
 
-/** Parses a comma-separated ALLOWED_ORIGIN secret into normalized origins. */
-export function parseAllowedOrigins(raw: string | undefined): string[] {
+let cachedRaw: string | undefined;
+let cachedOrigins: readonly string[] = [];
+
+function getAllowedOrigins(raw: string | undefined): readonly string[] {
   if (!raw) return [];
-  return raw
+  if (raw === cachedRaw) return cachedOrigins;
+  const parsed = raw
     .split(',')
     .map(normalizeOrigin)
     .filter((o) => o.length > 0);
+  cachedRaw = raw;
+  cachedOrigins = parsed;
+  return parsed;
+}
+
+/** Parses a comma-separated ALLOWED_ORIGIN secret into normalized origins. */
+export function parseAllowedOrigins(raw: string | undefined): string[] {
+  return [...getAllowedOrigins(raw)];
 }
 
 /**
@@ -29,7 +40,7 @@ export function buildCorsHeaders(
   requestOrigin: string | null | undefined,
   allowedOriginEnv: string | undefined,
 ): Record<string, string> {
-  const configured = parseAllowedOrigins(allowedOriginEnv);
+  const configured = getAllowedOrigins(allowedOriginEnv);
   if (configured.length === 0 || configured.includes('*')) {
     return {
       ...BASE_CORS_HEADERS,
@@ -52,7 +63,7 @@ export function warnIfCorsWildcard(
   allowedOriginEnv: string | undefined,
   warn: (msg: string) => void = console.warn,
 ): void {
-  const configured = parseAllowedOrigins(allowedOriginEnv);
+  const configured = getAllowedOrigins(allowedOriginEnv);
   if (configured.length === 0 || configured.includes('*')) {
     warn(
       `[${fnName}] ALLOWED_ORIGIN secret is not restricted (defaulting to "*"). Set ALLOWED_ORIGIN to your portal origin(s) in Supabase secrets for production.`,

@@ -34,7 +34,7 @@ async function deflateRaw(data: Uint8Array): Promise<{ compressed: Uint8Array; m
     // Pipe through CompressionStream so readable and writable drain concurrently
     // (awaiting writer.write() before reading deadlocks in Deno Edge Runtime on >16 KB buffers).
     const cs = new CompressionStream('deflate-raw');
-    const stream = new Blob([new Uint8Array(data)]).stream().pipeThrough(cs);
+    const stream = new Blob([data as Uint8Array<ArrayBuffer>]).stream().pipeThrough(cs);
     const out = new Uint8Array(await new Response(stream).arrayBuffer());
     if (out.length === 0 || out.length >= data.length) return { compressed: data, method: 0 };
     return { compressed: out, method: 8 }; // DEFLATE
@@ -45,6 +45,8 @@ async function deflateRaw(data: Uint8Array): Promise<{ compressed: Uint8Array; m
 
 const MAX_UINT16 = 0xffff;
 const MAX_UINT32 = 0xffffffff;
+const DRIVE_PREFIX_RE = /^[A-Za-z]:/;
+const FILENAME_CONTROL_RE = /[\x00-\x1f]/;
 
 function validateEntryFilename(filename: string, seen: Set<string>): void {
   if (!filename || typeof filename !== 'string') {
@@ -52,10 +54,9 @@ function validateEntryFilename(filename: string, seen: Set<string>): void {
   }
   if (
     filename.startsWith('/') ||
-    filename.startsWith('\\') ||
-    /^[A-Za-z]:/.test(filename) ||
+    DRIVE_PREFIX_RE.test(filename) ||
     filename.includes('\\') ||
-    /[\x00-\x1f]/.test(filename)
+    FILENAME_CONTROL_RE.test(filename)
   ) {
     throw new RangeError(`Unsafe ZIP entry filename "${filename}"`);
   }
@@ -69,16 +70,15 @@ function validateEntryFilename(filename: string, seen: Set<string>): void {
   seen.add(normalized);
 }
 
-export async function buildZip(entries: ZipEntryInput[]): Promise<Uint8Array> {
+export async function buildZip(entries: readonly ZipEntryInput[]): Promise<Uint8Array> {
   if (entries.length > MAX_UINT16) {
     throw new RangeError(`ZIP32 supports at most ${MAX_UINT16} entries (got ${entries.length})`);
   }
   const encoder = new TextEncoder();
   const seenNames = new Set<string>();
-  const localParts: Uint8Array[] = [];
-  const centralParts: Uint8Array[] = [];
-  let offset = 0;
+  const prepared: Array<{ nameBytes: Uint8Array; rawBytes: Uint8Array }> = [];
 
+  // Validate filenames and byte bounds synchronously in entry order so RangeError precedence is deterministic.
   for (const entry of entries) {
     validateEntryFilename(entry.filename, seenNames);
     const nameBytes = encoder.encode(entry.filename);
@@ -89,8 +89,22 @@ export async function buildZip(entries: ZipEntryInput[]): Promise<Uint8Array> {
     if (rawBytes.length > MAX_UINT32) {
       throw new RangeError(`ZIP32 entry "${entry.filename}" exceeds 4 GiB`);
     }
-    const crc = crc32(rawBytes);
-    const { compressed, method } = await deflateRaw(rawBytes);
+    prepared.push({ nameBytes, rawBytes });
+  }
+
+  const deflated = await Promise.all(
+    prepared.map(async ({ nameBytes, rawBytes }) => {
+      const crc = crc32(rawBytes);
+      const { compressed, method } = await deflateRaw(rawBytes);
+      return { nameBytes, rawBytes, crc, compressed, method };
+    }),
+  );
+
+  const localParts: Uint8Array[] = [];
+  const centralParts: Uint8Array[] = [];
+  let offset = 0;
+
+  for (const { nameBytes, rawBytes, crc, compressed, method } of deflated) {
     if (offset > MAX_UINT32 || compressed.length > MAX_UINT32) {
       throw new RangeError('ZIP32 archive offset/size limit exceeded');
     }
@@ -139,7 +153,8 @@ export async function buildZip(entries: ZipEntryInput[]): Promise<Uint8Array> {
     offset += localHeader.length + compressed.length;
   }
 
-  const centralSize = centralParts.reduce((s, c) => s + c.length, 0);
+  let centralSize = 0;
+  for (const c of centralParts) centralSize += c.length;
   if (offset > MAX_UINT32 || centralSize > MAX_UINT32) {
     throw new RangeError('ZIP32 archive central directory offset/size limit exceeded');
   }
@@ -157,9 +172,14 @@ export async function buildZip(entries: ZipEntryInput[]): Promise<Uint8Array> {
   const totalSize = offset + centralSize + eocd.length;
   const result = new Uint8Array(totalSize);
   let pos = 0;
-  for (const part of [...localParts, ...centralParts, eocd]) {
+  for (const part of localParts) {
     result.set(part, pos);
     pos += part.length;
   }
+  for (const part of centralParts) {
+    result.set(part, pos);
+    pos += part.length;
+  }
+  result.set(eocd, pos);
   return result;
 }

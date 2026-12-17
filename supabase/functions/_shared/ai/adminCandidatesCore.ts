@@ -1,15 +1,17 @@
 // Pure action handler & validation core for the `admin-candidates` Edge Function.
 // Kept pure TypeScript (Web crypto only, zero Deno globals) so Vitest can test every branch directly.
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { UUID_RE } from './healthy365Domain.ts';
+
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 export function generatePassword(length = 12): string {
   const bytes = new Uint32Array(length);
   crypto.getRandomValues(bytes);
   let out = '';
   for (const b of bytes) out += ALPHABET[b % ALPHABET.length];
-  return out.match(/.{1,4}/g)!.join('-');
+  return out.match(/.{1,4}/g)?.join('-') ?? out;
 }
 
 export interface AdminCandidatesDeps {
@@ -70,13 +72,15 @@ export async function handleAdminCandidatesAction(
       const expires = String(body.access_expires_at ?? '');
       const starts = String(body.access_starts_at ?? '');
 
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { status: 400, body: { error: 'Invalid email' } };
-      if (!UUID.test(assessmentId)) {
+      if (!EMAIL_RE.test(email)) return { status: 400, body: { error: 'Invalid email' } };
+      if (!UUID_RE.test(assessmentId)) {
         return { status: 400, body: { error: 'Select a published assessment variation' } };
       }
-      if (!expires || Number.isNaN(Date.parse(expires))) return { status: 400, body: { error: 'Invalid expiry' } };
-      if (starts && Number.isNaN(Date.parse(starts))) return { status: 400, body: { error: 'Invalid start time' } };
-      if (starts && Date.parse(starts) >= Date.parse(expires)) {
+      const expiresMs = expires ? Date.parse(expires) : Number.NaN;
+      if (Number.isNaN(expiresMs)) return { status: 400, body: { error: 'Invalid expiry' } };
+      const startsMs = starts ? Date.parse(starts) : Number.NaN;
+      if (starts && Number.isNaN(startsMs)) return { status: 400, body: { error: 'Invalid start time' } };
+      if (starts && startsMs >= expiresMs) {
         return { status: 400, body: { error: 'The start time must be before the access expiry' } };
       }
 
@@ -102,8 +106,8 @@ export async function handleAdminCandidatesAction(
         assessment_id: assessmentId,
         email,
         full_name: fullName,
-        access_expires_at: new Date(expires).toISOString(),
-        ...(starts ? { access_starts_at: new Date(starts).toISOString() } : {}),
+        access_expires_at: new Date(expiresMs).toISOString(),
+        ...(starts ? { access_starts_at: new Date(startsMs).toISOString() } : {}),
         password_issued_at: nowIso(),
         created_by: deps.actorUserId,
       });
@@ -126,20 +130,22 @@ export async function handleAdminCandidatesAction(
 
     case 'reset_password': {
       const id = String(body.candidate_id ?? '');
-      if (!UUID.test(id)) return { status: 400, body: { error: 'Invalid candidate id' } };
-      const { data: existing, error: lookupErr } = await deps.findCandidate(id);
+      if (!UUID_RE.test(id)) return { status: 400, body: { error: 'Invalid candidate id' } };
+      const [{ data: existing, error: lookupErr }, { isAdmin, error: adminCheckErr }] = await Promise.all([
+        deps.findCandidate(id),
+        deps.isAdminUser(id),
+      ]);
       if (lookupErr) return { status: 500, body: { error: lookupErr.message } };
       if (!existing) return { status: 404, body: { error: 'Candidate not found' } };
-
-      const { isAdmin, error: adminCheckErr } = await deps.isAdminUser(id);
       if (adminCheckErr) return { status: 500, body: { error: adminCheckErr.message } };
       if (isAdmin) return { status: 400, body: { error: 'Cannot reset an admin account password here' } };
 
       const nextExpiresRaw = body.access_expires_at ? String(body.access_expires_at) : '';
-      if (nextExpiresRaw && Number.isNaN(Date.parse(nextExpiresRaw))) {
+      const nextExpiresMs = nextExpiresRaw ? Date.parse(nextExpiresRaw) : Number.NaN;
+      if (nextExpiresRaw && Number.isNaN(nextExpiresMs)) {
         return { status: 400, body: { error: 'Invalid expiry' } };
       }
-      if (nextExpiresRaw && existing.access_starts_at && Date.parse(existing.access_starts_at) >= Date.parse(nextExpiresRaw)) {
+      if (nextExpiresRaw && existing.access_starts_at && Date.parse(existing.access_starts_at) >= nextExpiresMs) {
         return { status: 400, body: { error: 'Access expiry must be after the scheduled start time' } };
       }
 
@@ -150,7 +156,7 @@ export async function handleAdminCandidatesAction(
 
       const patch: Record<string, unknown> = { password_issued_at: nowIso() };
       if (nextExpiresRaw) {
-        patch.access_expires_at = new Date(nextExpiresRaw).toISOString();
+        patch.access_expires_at = new Date(nextExpiresMs).toISOString();
       }
       const { data: candidate, error } = await deps.updateCandidate(id, patch);
       if (error || !candidate) {
@@ -164,12 +170,13 @@ export async function handleAdminCandidatesAction(
 
     case 'delete': {
       const id = String(body.candidate_id ?? '');
-      if (!UUID.test(id)) return { status: 400, body: { error: 'Invalid candidate id' } };
-      const { data: existing, error: lookupErr } = await deps.findCandidate(id);
+      if (!UUID_RE.test(id)) return { status: 400, body: { error: 'Invalid candidate id' } };
+      const [{ data: existing, error: lookupErr }, { isAdmin, error: adminCheckErr }] = await Promise.all([
+        deps.findCandidate(id),
+        deps.isAdminUser(id),
+      ]);
       if (lookupErr) return { status: 500, body: { error: lookupErr.message } };
       if (!existing) return { status: 404, body: { error: 'Candidate not found' } };
-
-      const { isAdmin, error: adminCheckErr } = await deps.isAdminUser(id);
       if (adminCheckErr) return { status: 500, body: { error: adminCheckErr.message } };
       if (isAdmin) return { status: 400, body: { error: 'Cannot delete an admin account here' } };
 

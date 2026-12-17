@@ -10,51 +10,68 @@ export function formatDuration(seconds: number | null | undefined): string {
   return `${rem}s`;
 }
 
+const LOCAL_DATETIME_FMT = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
+  month: 'short',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  return new Intl.DateTimeFormat(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(d);
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return '—';
+  return LOCAL_DATETIME_FMT.format(ms);
 }
 
 const SGT = 'Asia/Singapore';
+
+const SGT_DATETIME_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: SGT,
+  year: 'numeric',
+  month: 'short',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
+const SGT_EXACT_DATETIME_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: SGT,
+  year: 'numeric',
+  month: 'short',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
+
+const SGT_DEADLINE_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: SGT,
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: true,
+});
 
 /** Newer ICU builds put a narrow no-break space before AM/PM; emails want a plain space. */
 const plainSpaces = (s: string) => s.replace(/[\u00a0\u202f]/g, ' ');
 
 /** Like formatDateTime but always in Singapore time and labelled, e.g. "Oct 08, 2026, 05:32 PM SGT". */
 export function formatDateTimeSgt(iso: string | null | undefined): string {
-  if (!iso || Number.isNaN(Date.parse(iso))) return '—';
-  const text = new Date(iso).toLocaleString('en-US', {
-    timeZone: SGT,
-    year: 'numeric',
-    month: 'short',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-  return `${plainSpaces(text)} SGT`;
+  const ms = iso ? Date.parse(iso) : Number.NaN;
+  if (Number.isNaN(ms)) return '—';
+  return `${plainSpaces(SGT_DATETIME_FMT.format(ms))} SGT`;
 }
 
 /** Exact Singapore-time timestamp with seconds, e.g. "Oct 08, 2026, 05:32:14 PM SGT". */
 export function formatDateTimeExactSgt(iso: string | null | undefined): string {
-  if (!iso || Number.isNaN(Date.parse(iso))) return '—';
-  const text = new Date(iso).toLocaleString('en-US', {
-    timeZone: SGT,
-    year: 'numeric',
-    month: 'short',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-  return `${plainSpaces(text)} SGT`;
+  const ms = iso ? Date.parse(iso) : Number.NaN;
+  if (Number.isNaN(ms)) return '—';
+  return `${plainSpaces(SGT_EXACT_DATETIME_FMT.format(ms))} SGT`;
 }
 
 export interface AnswerTimestampSummary {
@@ -133,21 +150,9 @@ function ordinal(n: number): string {
 
 /** Singapore-time deadline for emails, e.g. "Thursday, 8th October 2026, 05:32 PM". */
 export function formatDeadlineSgt(iso: string | null | undefined): string {
-  if (!iso || Number.isNaN(Date.parse(iso))) return '—';
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone: SGT,
-      weekday: 'long',
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    })
-      .formatToParts(new Date(iso))
-      .map((p) => [p.type, p.value]),
-  );
+  const ms = iso ? Date.parse(iso) : Number.NaN;
+  if (Number.isNaN(ms)) return '—';
+  const parts = Object.fromEntries(SGT_DEADLINE_FMT.formatToParts(ms).map((p) => [p.type, p.value]));
   return `${parts.weekday}, ${ordinal(Number(parts.day))} ${parts.month} ${parts.year}, ${parts.hour}:${parts.minute} ${parts.dayPeriod}`;
 }
 

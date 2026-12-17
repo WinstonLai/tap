@@ -1,7 +1,15 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
 import { synthesizeHealthy365Dataset } from './healthy365DataGen';
-import { checkRegexSafety, normalizeGeneratedPayload, validateGeneratedAssessment, validateQuestion } from './validator';
+import {
+  checkRegexSafety,
+  compileSafeRegex,
+  normalizeGeneratedPayload,
+  normalizeRubricItems,
+  validateGeneratedAssessment,
+  validateQuestion,
+} from './validator';
 import { isHealthy365ModuleId } from './healthy365Domain';
 import { buildMockVariationPayload } from './mockVariation';
 import { buildZip } from './zipBuilder';
@@ -11,6 +19,8 @@ import {
   extractJsonObject,
   GEMINI_FALLBACK_PER_ATTEMPT_MS,
   LlmTimeoutError,
+  redactSecrets,
+  resolveProviderModel,
 } from './llmProviders';
 import { ASSESSMENT_JSON_SCHEMA, buildMarkBlueprint, buildVariationPrompt } from './promptBuilder';
 
@@ -676,5 +686,51 @@ describe('Healthy 365 AI & Synthetic Data Engine', () => {
         { filename: 'USERS.CSV', content: 'b' },
       ]),
     ).rejects.toThrow(/Duplicate ZIP entry/);
+  });
+
+  it('preserves bit-for-bit Mulberry32 CSV & ZIP determinism and caches safe stateless regexes', async () => {
+    const ds = synthesizeHealthy365Dataset(
+      {
+        user_count: 500,
+        days: 45,
+        start_date: '2026-10-01',
+        modules: [
+          'heart_rate_mvpa',
+          'steps_nsc',
+          'meal_logging_edsh',
+          'goals_challenges',
+          'badges_healthpoints',
+          'sleep_wellness',
+        ],
+        anomalies: [],
+      },
+      42,
+      'Determinism Snapshot 42',
+    );
+    const zip = await buildZip(ds.files);
+    const zipHash = createHash('sha256').update(zip).digest('hex');
+    const anomalyHash = createHash('sha256').update(JSON.stringify(ds.anomalyManifest)).digest('hex');
+    expect(zip.length).toBe(270788);
+    expect(zipHash).toBe('0a8a3e3f637a9a5fff77e8d075084220a678d1f9bc9ed9eed35901519c8f8243');
+    expect(anomalyHash).toBe('a815d5439e840bc1bbbd28a12528dbd2bc3b58e230447fe1c91abf5a02909c34');
+
+    const r1 = compileSafeRegex('\\bmvpa\\b');
+    const r2 = compileSafeRegex('\\bmvpa\\b');
+    expect(r1).not.toBeNull();
+    expect(r1).toBe(r2);
+    expect(r1!.test('Weekly MVPA target')).toBe(true);
+    expect(compileSafeRegex('((a|a))+$')).toBeNull();
+
+    const items = normalizeRubricItems([null, 'bad', { label: '  Key  ', points: 5, patterns: ['pk'] }], 'B1');
+    expect(items).toEqual([
+      { id: 'B1-1', label: 'Key', points: 5, patterns: ['pk'], match: 'any', source: 'any' },
+    ]);
+
+    expect(redactSecrets('failed: https://x?key=abc&tok=my%2Bsecret%2Fkey', ['my+secret/key'])).toBe(
+      'failed: https://x?key=[REDACTED]&tok=[REDACTED]',
+    );
+    expect(
+      resolveProviderModel('openai', 'gemini', (k) => (k === 'AI_MODEL' ? 'gemini-3.6-flash' : undefined)),
+    ).toBe(DEFAULT_MODELS.openai);
   });
 });

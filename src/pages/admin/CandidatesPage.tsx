@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { saveAs } from 'file-saver';
 import { errorMessage, supabase } from '../../lib/supabase';
 import { fetchAllRows } from '../../lib/paginate';
 import type { Answer, AnswerKey, Assessment, Candidate, Mark, Question } from '../../lib/types';
@@ -14,7 +13,6 @@ import {
 } from '../../lib/format';
 import { computeAutoMarks } from '../../lib/marking';
 import { buildSummaryCsv, rankSummary } from '../../lib/summary';
-import { buildSummaryReportBlob } from '../../lib/exportDocx';
 import { buildInvitationEmail } from '../../lib/invitationEmail';
 import AdminHeader from './AdminHeader';
 import ActionMenu from '../../components/ActionMenu';
@@ -111,21 +109,21 @@ export default function CandidatesPage() {
       setMarks(mRows);
 
       const firstPublished = aRows.find((a) => a.status === 'published');
-      if (firstPublished && !selectedAssessmentId) {
-        setSelectedAssessmentId(firstPublished.id);
+      if (firstPublished) {
+        setSelectedAssessmentId((prev) => prev || firstPublished.id);
       }
     } catch (e) {
       setError(await errorMessage(e));
     } finally {
       setLoading(false);
     }
-  }, [selectedAssessmentId]);
+  }, []);
 
   useEffect(() => {
     void loadAll();
     // Warm up the Edge Function in the background
     void supabase.functions.invoke('admin-candidates', { body: { action: 'ping' } });
-  }, []);
+  }, [loadAll]);
 
   const assessmentsById = useMemo(
     () => Object.fromEntries(assessments.map((a) => [a.id, a])),
@@ -151,6 +149,14 @@ export default function CandidatesPage() {
     }
     return map;
   }, [marks]);
+
+  const candidateCountByAssessment = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const c of candidates) {
+      counts[c.assessment_id] = (counts[c.assessment_id] ?? 0) + 1;
+    }
+    return counts;
+  }, [candidates]);
 
   const filteredCandidates = useMemo(
     () =>
@@ -591,16 +597,26 @@ export default function CandidatesPage() {
     }
   };
 
-  const handleExportCsv = () => {
-    const csv = buildSummaryCsv(filteredCandidates, questionsByAssessment, marksByCandidate, assessmentsById);
-    const label = filterAssessmentId === 'all' ? 'all-batches' : assessmentsById[filterAssessmentId]?.slug ?? 'batch';
-    saveAs(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `healthy365-summary-${label}.csv`);
+  const handleExportCsv = async () => {
+    setError(null);
+    try {
+      const { saveAs } = await import('file-saver');
+      const csv = buildSummaryCsv(filteredCandidates, questionsByAssessment, marksByCandidate, assessmentsById);
+      const label = filterAssessmentId === 'all' ? 'all-batches' : assessmentsById[filterAssessmentId]?.slug ?? 'batch';
+      saveAs(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `healthy365-summary-${label}.csv`);
+    } catch (e) {
+      setError(await errorMessage(e));
+    }
   };
 
   const handleExportWord = async () => {
     setBusyMsg('Building Summary Word report…');
     setError(null);
     try {
+      const [{ buildSummaryReportBlob }, { saveAs }] = await Promise.all([
+        import('../../lib/exportDocx'),
+        import('file-saver'),
+      ]);
       const activeA = filterAssessmentId === 'all' ? null : assessmentsById[filterAssessmentId];
       const title = activeA ? `${activeA.cycle_name} — ${activeA.title}` : 'Healthy 365 Tech Assessment — All Batches Summary';
       const blob = await buildSummaryReportBlob(title, filteredCandidates, questionsByAssessment, marksByCandidate, assessmentsById);
@@ -627,7 +643,7 @@ export default function CandidatesPage() {
             <Button variant="secondary" size="sm" onClick={handleAutoScoreSubmitted} disabled={Boolean(busyMsg)}>
               Auto-score submitted
             </Button>
-            <Button variant="secondary" size="sm" onClick={handleExportCsv} disabled={!filteredCandidates.length}>
+            <Button variant="secondary" size="sm" onClick={() => void handleExportCsv()} disabled={!filteredCandidates.length}>
               Summary CSV
             </Button>
             <Button variant="secondary" size="sm" onClick={handleExportWord} disabled={!filteredCandidates.length || Boolean(busyMsg)}>
@@ -666,7 +682,7 @@ export default function CandidatesPage() {
             >
               <option value="all">All variations ({candidates.length} candidates)</option>
               {assessments.map((a) => {
-                const cnt = candidates.filter((c) => c.assessment_id === a.id).length;
+                const cnt = candidateCountByAssessment[a.id] ?? 0;
                 return (
                   <option key={a.id} value={a.id}>
                     [{a.cycle_name}] {a.title} ({a.status}, {cnt})

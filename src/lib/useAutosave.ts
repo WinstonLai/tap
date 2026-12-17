@@ -3,7 +3,7 @@ import { supabase } from './supabase';
 import type { Answer, AnswerPatch } from './types';
 import { safeStorage } from './safeStorage';
 import { describeSaveError, isPermanentSaveError } from './saveErrors';
-import { shouldApplyRecovered, type LocalPendingEntry } from './recovery';
+import { createEmptyAnswer, shouldApplyRecovered, type LocalPendingEntry } from './recovery';
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'permanent_error';
 
@@ -459,19 +459,8 @@ export function useAutosave(
         const srv = serverAnswers[qid];
         if (shouldApplyRecovered(entry.editedAt, srv?.updated_at, entry.baseServerUpdatedAt)) {
           recoveredCount += 1;
-          const base: Answer = merged[qid] ?? srv ?? {
-            candidate_id: candidateId,
-            assessment_id: assessmentId,
-            question_id: qid,
-            rich_text_json: null,
-            rich_text_html: null,
-            rich_text_plain: null,
-            code: null,
-            code_language: 'sql',
-            diagram_scene: null,
-            diagram_png: null,
-            updated_at: new Date(entry.editedAt).toISOString(),
-          };
+          const base: Answer =
+            merged[qid] ?? srv ?? createEmptyAnswer(candidateId, assessmentId, qid, new Date(entry.editedAt).toISOString());
           merged[qid] = { ...base, ...entry.patch };
           enqueue(qid, entry.patch, channel, 200, srv?.updated_at ?? null);
         } else if (sk) {
