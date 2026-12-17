@@ -15,7 +15,13 @@ import {
 import { marked, type Token, type Tokens } from 'marked';
 import type { JSONContent } from '@tiptap/react';
 import type { Answer, AnswerKey, Assessment, Candidate, Mark, Question } from './types';
-import { elapsedSeconds, formatDateTime, formatDuration } from './format';
+import {
+  describeAnswerTimestamp,
+  elapsedSeconds,
+  formatDateTime,
+  formatDateTimeExactSgt,
+  formatDuration,
+} from './format';
 import { hasDiagramContent } from './diagramScene';
 import { effectiveScore, sectionTotals } from './marking';
 import { rankSummary } from './summary';
@@ -415,8 +421,10 @@ export async function buildCandidateReportBlob(
         new TextRun(`${formatDuration(candidate.active_seconds)}  |  `),
         new TextRun({ text: 'Elapsed Time: ', bold: true }),
         new TextRun(`${elapsed !== null ? formatDuration(elapsed) : '—'}  |  `),
+        new TextRun({ text: 'Started: ', bold: true }),
+        new TextRun(`${formatDateTimeExactSgt(candidate.started_at)}  |  `),
         new TextRun({ text: 'Submitted: ', bold: true }),
-        new TextRun(formatDateTime(candidate.submitted_at)),
+        new TextRun(formatDateTimeExactSgt(candidate.submitted_at)),
       ],
       spacing: { after: 200 },
     }),
@@ -465,6 +473,7 @@ export async function buildCandidateReportBlob(
     const mark = marks[q.id];
     const key = keys[q.id];
     const eff = effectiveScore(mark);
+    const answerTs = describeAnswerTimestamp(ans);
 
     children.push(
       new Paragraph({
@@ -474,7 +483,19 @@ export async function buildCandidateReportBlob(
       }),
       ...markdownToBlocks(q.prompt_md),
       new Paragraph({
-        children: [new TextRun({ text: 'Candidate Answer', bold: true })],
+        children: [
+          new TextRun({ text: 'Candidate Answer', bold: true }),
+          ...(answerTs
+            ? [
+                new TextRun({
+                  text: `  (${answerTs.inlineSummary})`,
+                  italics: true,
+                  size: 18,
+                  color: '475569',
+                }),
+              ]
+            : []),
+        ],
         spacing: { before: 120, after: 60 },
       }),
     );

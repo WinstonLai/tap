@@ -46,6 +46,7 @@ Because free GitHub Pages requires a public repository, **no real assessment con
    2. `supabase/migrations/002_hardening_triggers.sql`
    3. `supabase/migrations/003_audit_hardening.sql`
    4. `supabase/migrations/004_audit_hardening_v2.sql`
+   5. `supabase/migrations/005_answer_timestamps.sql`
    *(Optional verification: run `supabase/tests/rls_rpc_smoke.sql` — wrapped in `BEGIN ... ROLLBACK` so no test rows persist.)*
 4. Create your first admin user in **Authentication → Users → Add user** (tick Auto confirm), then run:
    ```sql

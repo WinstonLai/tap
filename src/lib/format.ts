@@ -42,6 +42,89 @@ export function formatDateTimeSgt(iso: string | null | undefined): string {
   return `${plainSpaces(text)} SGT`;
 }
 
+/** Exact Singapore-time timestamp with seconds, e.g. "Oct 08, 2026, 05:32:14 PM SGT". */
+export function formatDateTimeExactSgt(iso: string | null | undefined): string {
+  if (!iso || Number.isNaN(Date.parse(iso))) return '—';
+  const text = new Date(iso).toLocaleString('en-US', {
+    timeZone: SGT,
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  return `${plainSpaces(text)} SGT`;
+}
+
+export interface AnswerTimestampSummary {
+  primaryLabel: 'Saved' | 'Last saved';
+  updatedAtIso: string;
+  updatedAtDisplay: string;
+  createdAtIso: string | null;
+  createdAtDisplay: string | null;
+  inlineSummary: string;
+  tooltip: string;
+}
+
+/**
+ * Formats server-stamped per-answer timestamps for admin review UI and Word exports.
+ * - Returns `null` when the answer has no valid `updated_at`.
+ * - Legacy pre-migration rows (`created_at` missing/null) show `Last saved` only.
+ * - Single-save answers (`created_at` and `updated_at` format identically to the second) show `Saved`.
+ * - Multi-save answers show both `Last saved` and `First saved`.
+ */
+export function describeAnswerTimestamp(
+  answer: { created_at?: string | null; updated_at?: string | null } | null | undefined,
+): AnswerTimestampSummary | null {
+  const updatedRaw = answer?.updated_at ?? null;
+  if (!updatedRaw) return null;
+  const updatedMs = Date.parse(updatedRaw);
+  if (Number.isNaN(updatedMs)) return null;
+
+  const updatedAtIso = new Date(updatedMs).toISOString();
+  const updatedAtDisplay = formatDateTimeExactSgt(updatedAtIso);
+  const createdRaw = answer?.created_at ?? null;
+  const createdMs = createdRaw ? Date.parse(createdRaw) : Number.NaN;
+  const hasValidCreated = Boolean(createdRaw) && !Number.isNaN(createdMs) && createdMs <= updatedMs;
+
+  if (!hasValidCreated || !createdRaw) {
+    return {
+      primaryLabel: 'Last saved',
+      updatedAtIso,
+      updatedAtDisplay,
+      createdAtIso: null,
+      createdAtDisplay: null,
+      inlineSummary: `Last saved: ${updatedAtDisplay}`,
+      tooltip: `Last saved (UTC): ${updatedAtIso}`,
+    };
+  }
+
+  const createdAtIso = new Date(createdMs).toISOString();
+  const createdAtDisplay = formatDateTimeExactSgt(createdAtIso);
+  if (createdAtDisplay === updatedAtDisplay) {
+    return {
+      primaryLabel: 'Saved',
+      updatedAtIso,
+      updatedAtDisplay,
+      createdAtIso: null,
+      createdAtDisplay: null,
+      inlineSummary: `Saved: ${updatedAtDisplay}`,
+      tooltip: `Saved (UTC): ${updatedAtIso}`,
+    };
+  }
+
+  return {
+    primaryLabel: 'Last saved',
+    updatedAtIso,
+    updatedAtDisplay,
+    createdAtIso,
+    createdAtDisplay,
+    inlineSummary: `Last saved: ${updatedAtDisplay} · First saved: ${createdAtDisplay}`,
+    tooltip: `First saved (UTC): ${createdAtIso} | Last saved (UTC): ${updatedAtIso}`,
+  };
+}
+
 function ordinal(n: number): string {
   const mod100 = n % 100;
   if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
