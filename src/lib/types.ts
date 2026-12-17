@@ -96,10 +96,13 @@ export interface Answer {
   code_language: CodeLanguage;
   diagram_scene: DiagramScene | null;
   diagram_png: string | null;
+  created_at?: string | null;
   updated_at: string;
 }
 
-export type AnswerPatch = Partial<Omit<Answer, 'candidate_id' | 'assessment_id' | 'question_id' | 'updated_at'>>;
+export type AnswerPatch = Partial<
+  Omit<Answer, 'candidate_id' | 'assessment_id' | 'question_id' | 'created_at' | 'updated_at'>
+>;
 
 export interface RubricItem {
   id: string;

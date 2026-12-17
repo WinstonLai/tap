@@ -15,6 +15,8 @@ declare
   v_err      text;
   v_cand     public.candidates;
   v_expiry   timestamptz;
+  v_ans      public.answers;
+  v_orig_ts  timestamptz;
 begin
   -- 1. Seed synthetic auth users, admin, two published variations, and two candidates
   insert into auth.users (id, email, raw_app_meta_data, raw_user_meta_data, aud, role, created_at, updated_at)
@@ -81,17 +83,47 @@ begin
     null;
   end;
 
-  -- Own-variation answer insert succeeds, strips deprecated derived columns, and stamps started_at / in_progress
-  insert into public.answers (candidate_id, assessment_id, question_id, rich_text_json, rich_text_html, rich_text_plain)
-  values (v_cand1_id, v_assess1, 'A1', '{"type":"doc","content":[]}'::jsonb, '<p>spoof</p>', 'spoof');
+  -- Own-variation answer insert succeeds, strips deprecated derived columns, stamps server timestamps, and marks started_at / in_progress
+  insert into public.answers (
+    candidate_id, assessment_id, question_id, rich_text_json, rich_text_html, rich_text_plain, created_at, updated_at
+  )
+  values (
+    v_cand1_id, v_assess1, 'A1', '{"type":"doc","content":[]}'::jsonb, '<p>spoof</p>', 'spoof',
+    '2000-01-01T00:00:00Z'::timestamptz, '2000-01-01T00:00:00Z'::timestamptz
+  );
 
-  select count(*) into v_cnt
+  select * into v_ans
     from public.answers
    where candidate_id = v_cand1_id
-     and question_id = 'A1'
-     and (rich_text_html is not null or rich_text_plain is not null or diagram_png is not null);
-  if v_cnt <> 0 then
+     and question_id = 'A1';
+  if v_ans.rich_text_html is not null or v_ans.rich_text_plain is not null or v_ans.diagram_png is not null then
     raise exception 'FAIL: deprecated derived answer columns were not cleared by trigger';
+  end if;
+  if v_ans.created_at is null or v_ans.created_at <= '2000-01-02T00:00:00Z'::timestamptz then
+    raise exception 'FAIL: answers.created_at was not server-stamped on insert (got %)', v_ans.created_at;
+  end if;
+  if v_ans.updated_at <= '2000-01-02T00:00:00Z'::timestamptz or v_ans.created_at <> v_ans.updated_at then
+    raise exception 'FAIL: answers.updated_at / created_at mismatch on insert (created %, updated %)', v_ans.created_at, v_ans.updated_at;
+  end if;
+
+  -- Candidate UPDATE cannot spoof or alter created_at
+  v_orig_ts := v_ans.created_at;
+  update public.answers
+     set created_at = '2000-01-01T00:00:00Z'::timestamptz,
+         updated_at = '2000-01-01T00:00:00Z'::timestamptz,
+         rich_text_json = '{"type":"doc","content":[{"type":"paragraph"}]}'::jsonb
+   where candidate_id = v_cand1_id
+     and question_id = 'A1';
+
+  select * into v_ans
+    from public.answers
+   where candidate_id = v_cand1_id
+     and question_id = 'A1';
+  if v_ans.created_at <> v_orig_ts then
+    raise exception 'FAIL: candidate was able to alter answers.created_at on update';
+  end if;
+  if v_ans.updated_at <= '2000-01-02T00:00:00Z'::timestamptz then
+    raise exception 'FAIL: candidate was able to spoof answers.updated_at on update';
   end if;
 
   select * into v_cand from public.candidates where id = v_cand1_id;

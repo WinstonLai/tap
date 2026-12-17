@@ -264,4 +264,51 @@ describe('exportDocx', () => {
     expect(xml).not.toContain('(No answer provided)');
     expect(xml).toContain('truncated');
   });
+
+  it('includes exact SGT per-answer timestamps (single save, multi-save, legacy, and omitted when unanswered)', async () => {
+    const multiQs: Question[] = [
+      { ...questions[0], id: 'Q1', sort_order: 1, title: 'Single save Q' },
+      { ...questions[0], id: 'Q2', sort_order: 2, title: 'Multi save Q' },
+      { ...questions[0], id: 'Q3', sort_order: 3, title: 'Legacy row Q' },
+      { ...questions[0], id: 'Q4', sort_order: 4, title: 'Unanswered Q' },
+    ];
+    const multiAnswers: Record<string, Answer> = {
+      Q1: {
+        ...answers.C1,
+        question_id: 'Q1',
+        created_at: '2026-10-10T01:15:05Z',
+        updated_at: '2026-10-10T01:15:05Z',
+      },
+      Q2: {
+        ...answers.C1,
+        question_id: 'Q2',
+        created_at: '2026-10-10T01:20:00Z',
+        updated_at: '2026-10-10T01:35:42Z',
+      },
+      Q3: {
+        ...answers.C1,
+        question_id: 'Q3',
+        created_at: null,
+        updated_at: '2026-10-10T01:50:11Z',
+      },
+    };
+    const blob = await buildCandidateReportBlob(assessment, candidate, multiQs, multiAnswers, {}, {}, {
+      includeRubric: false,
+      includeModelAnswers: false,
+    });
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    const xml = await zip.file('word/document.xml')!.async('string');
+
+    // Header exact SGT timestamps
+    expect(xml).toContain('Oct 10, 2026, 09:00:00 AM SGT');
+    expect(xml).toContain('Oct 10, 2026, 10:30:00 AM SGT');
+    // Q1 single save
+    expect(xml).toContain('Saved: Oct 10, 2026, 09:15:05 AM SGT');
+    // Q2 multi-save
+    expect(xml).toContain('Last saved: Oct 10, 2026, 09:35:42 AM SGT · First saved: Oct 10, 2026, 09:20:00 AM SGT');
+    // Q3 legacy row
+    expect(xml).toContain('Last saved: Oct 10, 2026, 09:50:11 AM SGT');
+    // Q4 unanswered
+    expect(xml).toContain('(No answer provided)');
+  });
 });

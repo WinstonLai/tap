@@ -4,7 +4,13 @@ import { saveAs } from 'file-saver';
 import { errorMessage, supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
 import type { Answer, AnswerKey, Assessment, Candidate, Mark, Question } from '../../lib/types';
-import { elapsedSeconds, formatDateTime, formatDuration, isExpired } from '../../lib/format';
+import {
+  describeAnswerTimestamp,
+  elapsedSeconds,
+  formatDateTimeExactSgt,
+  formatDuration,
+  isExpired,
+} from '../../lib/format';
 import { computeAutoMarks, effectiveScore, sectionTotals } from '../../lib/marking';
 import { renderAnswerHtml } from '../../lib/answerHtml';
 import { hasDiagramContent } from '../../lib/diagramScene';
@@ -23,6 +29,15 @@ function MaximizeIcon() {
       <path d="M9 21H3v-6" />
       <path d="M21 3l-7 7" />
       <path d="M3 21l7-7" />
+    </svg>
+  );
+}
+
+function ClockIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+      <circle cx="12" cy="12" r="10" />
+      <polyline points="12 6 12 12 16 14" />
     </svg>
   );
 }
@@ -404,7 +419,8 @@ export default function ReviewPage() {
                   <span title="Server-stamped wall clock from when candidate first opened the assessment to submission">
                     Elapsed: <strong className="font-mono text-slate-700">{elapsed !== null ? formatDuration(elapsed) : '—'}</strong>
                   </span>
-                  <span>Submitted: <strong className="text-slate-700">{formatDateTime(candidate.submitted_at)}</strong></span>
+                  <span>Started: <strong className="font-mono text-slate-700">{formatDateTimeExactSgt(candidate.started_at)}</strong></span>
+                  <span>Submitted: <strong className="font-mono text-slate-700">{formatDateTimeExactSgt(candidate.submitted_at)}</strong></span>
                 </div>
               </div>
 
@@ -441,6 +457,7 @@ export default function ReviewPage() {
                 const renderedHtml = renderedHtmlByQid[q.id] ?? '';
                 const diagImg = renderedDiagrams[q.id];
                 const hasDiagram = q.answer_type === 'diagram_plus_text' && hasDiagramContent(ans?.diagram_scene);
+                const answerTs = describeAnswerTimestamp(ans);
 
                 return (
                   <section key={q.id} className="rounded-xl border border-slate-200 bg-surface p-6 shadow-sm">
@@ -467,7 +484,31 @@ export default function ReviewPage() {
                     <div className="grid gap-6 lg:grid-cols-2">
                       {/* Candidate answer */}
                       <div className="space-y-3">
-                        <h3 className="text-xs font-semibold uppercase text-slate-500">Candidate Answer</h3>
+                        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                          <h3 className="text-xs font-semibold uppercase text-slate-500">Candidate Answer</h3>
+                          {answerTs && (
+                            <div
+                              className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-slate-500"
+                              title={answerTs.tooltip}
+                            >
+                              <span className="inline-flex items-center gap-1">
+                                <ClockIcon />
+                                <span>{answerTs.primaryLabel}:</span>
+                                <time dateTime={answerTs.updatedAtIso} className="text-slate-700">
+                                  {answerTs.updatedAtDisplay}
+                                </time>
+                              </span>
+                              {answerTs.createdAtDisplay && answerTs.createdAtIso && (
+                                <span>
+                                  · First saved:{' '}
+                                  <time dateTime={answerTs.createdAtIso} className="text-slate-700">
+                                    {answerTs.createdAtDisplay}
+                                  </time>
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
                         {ans?.code?.trim() && (
                           <div>
                             <Badge tone="sky">{ans.code_language.toUpperCase()}</Badge>

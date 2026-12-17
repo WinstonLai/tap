@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   accessDays,
   daysPhrase,
+  describeAnswerTimestamp,
   elapsedSeconds,
+  formatDateTimeExactSgt,
   formatDateTimeSgt,
   formatDeadlineSgt,
   isExpired,
@@ -15,6 +17,13 @@ describe('Singapore-time formatting', () => {
 
   it('labels the expiry as SGT regardless of machine timezone', () => {
     expect(formatDateTimeSgt(iso)).toBe('Oct 08, 2026, 05:32 PM SGT');
+  });
+
+  it('formats exact SGT timestamps with seconds and handles midnight rollover', () => {
+    expect(formatDateTimeExactSgt('2026-10-08T09:32:14Z')).toBe('Oct 08, 2026, 05:32:14 PM SGT');
+    expect(formatDateTimeExactSgt('2026-10-01T16:00:05Z')).toBe('Oct 02, 2026, 12:00:05 AM SGT');
+    expect(formatDateTimeExactSgt(null)).toBe('—');
+    expect(formatDateTimeExactSgt('invalid')).toBe('—');
   });
 
   it('writes the deadline with weekday and ordinal day', () => {
@@ -100,5 +109,63 @@ describe('isScheduled / isExpired', () => {
     expect(isExpired('2026-10-04T23:59:59Z', now)).toBe(true);
     expect(isExpired('2026-10-05T00:00:01Z', now)).toBe(false);
     for (const v of [null, undefined, '', 'garbage']) expect(isExpired(v, now)).toBe(false);
+  });
+});
+
+describe('describeAnswerTimestamp', () => {
+  it('returns null for missing or invalid answer timestamps', () => {
+    expect(describeAnswerTimestamp(undefined)).toBeNull();
+    expect(describeAnswerTimestamp(null)).toBeNull();
+    expect(describeAnswerTimestamp({ updated_at: null })).toBeNull();
+    expect(describeAnswerTimestamp({ updated_at: 'not-a-date' })).toBeNull();
+  });
+
+  it('falls back to Last saved only for legacy rows without created_at', () => {
+    const res = describeAnswerTimestamp({ created_at: null, updated_at: '2026-10-08T09:32:14Z' });
+    expect(res).toEqual({
+      primaryLabel: 'Last saved',
+      updatedAtIso: '2026-10-08T09:32:14.000Z',
+      updatedAtDisplay: 'Oct 08, 2026, 05:32:14 PM SGT',
+      createdAtIso: null,
+      createdAtDisplay: null,
+      inlineSummary: 'Last saved: Oct 08, 2026, 05:32:14 PM SGT',
+      tooltip: 'Last saved (UTC): 2026-10-08T09:32:14.000Z',
+    });
+  });
+
+  it('shows a single Saved timestamp when created_at and updated_at match to the second', () => {
+    const exact = describeAnswerTimestamp({
+      created_at: '2026-10-08T09:32:14.120Z',
+      updated_at: '2026-10-08T09:32:14.950Z',
+    });
+    expect(exact?.primaryLabel).toBe('Saved');
+    expect(exact?.createdAtDisplay).toBeNull();
+    expect(exact?.inlineSummary).toBe('Saved: Oct 08, 2026, 05:32:14 PM SGT');
+  });
+
+  it('shows both Last saved and First saved when edited later', () => {
+    const edited = describeAnswerTimestamp({
+      created_at: '2026-10-08T09:32:14Z',
+      updated_at: '2026-10-08T09:40:02Z',
+    });
+    expect(edited).toEqual({
+      primaryLabel: 'Last saved',
+      updatedAtIso: '2026-10-08T09:40:02.000Z',
+      updatedAtDisplay: 'Oct 08, 2026, 05:40:02 PM SGT',
+      createdAtIso: '2026-10-08T09:32:14.000Z',
+      createdAtDisplay: 'Oct 08, 2026, 05:32:14 PM SGT',
+      inlineSummary: 'Last saved: Oct 08, 2026, 05:40:02 PM SGT · First saved: Oct 08, 2026, 05:32:14 PM SGT',
+      tooltip: 'First saved (UTC): 2026-10-08T09:32:14.000Z | Last saved (UTC): 2026-10-08T09:40:02.000Z',
+    });
+  });
+
+  it('ignores created_at if it is after updated_at', () => {
+    const skewed = describeAnswerTimestamp({
+      created_at: '2026-10-08T09:45:00Z',
+      updated_at: '2026-10-08T09:40:02Z',
+    });
+    expect(skewed?.primaryLabel).toBe('Last saved');
+    expect(skewed?.createdAtDisplay).toBeNull();
+    expect(skewed?.inlineSummary).toBe('Last saved: Oct 08, 2026, 05:40:02 PM SGT');
   });
 });
