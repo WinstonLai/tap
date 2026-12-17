@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Excalidraw } from '@excalidraw/excalidraw';
-import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
 import '@excalidraw/excalidraw/index.css';
 import type { DiagramScene, RubricHit } from '../lib/types';
-import { configureExcalidrawAssets } from '../lib/excalidrawAssets';
+import { configureExcalidrawAssets, useExcalidrawMount } from '../lib/excalidrawAssets';
 import { computeCenteredZoom, prepareViewerScene, stepZoom, VIEWER_ZOOM_STOPS } from '../lib/diagramViewer';
 import { useTheme } from '../lib/theme';
+import { MinimizeIcon } from './icons';
 import { Badge, Button, Markdown } from './ui';
 
 configureExcalidrawAssets();
@@ -42,17 +42,6 @@ function FitScreenIcon() {
   );
 }
 
-function MinimizeIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
-      <path d="M4 14h6v6" />
-      <path d="M20 10h-6V4" />
-      <path d="M14 10l7-7" />
-      <path d="M3 21l7-7" />
-    </svg>
-  );
-}
-
 function SidebarIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
@@ -77,26 +66,26 @@ export default function DiagramViewerModal({
 }: DiagramViewerModalProps) {
   const portalTheme = useTheme();
   const [canvasTheme, setCanvasTheme] = useState<'light' | 'dark'>(portalTheme);
-  const [canvasReady, setCanvasReady] = useState(false);
   const [zoomValue, setZoomValue] = useState(1);
   const [showReference, setShowReference] = useState(false);
 
-  const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
-  const readyScheduledRef = useRef(false);
-  const readyRafRef = useRef<[number, number]>([0, 0]);
-  const mountedRef = useRef(true);
   const initialThemeRef = useRef(canvasTheme);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (readyRafRef.current[0]) window.cancelAnimationFrame(readyRafRef.current[0]);
-      if (readyRafRef.current[1]) window.cancelAnimationFrame(readyRafRef.current[1]);
-    };
-  }, []);
+  const { apiRef, canvasReady, handleExcalidrawAPI } = useExcalidrawMount((api) => {
+    api.refresh();
+    api.scrollToContent(undefined, {
+      fitToViewport: true,
+      viewportZoomFactor: 0.9,
+      maxZoom: 1.5,
+      animate: false,
+    });
+    const currentZoom = api.getAppState().zoom?.value;
+    if (typeof currentZoom === 'number' && Number.isFinite(currentZoom)) {
+      setZoomValue(currentZoom);
+    }
+  });
 
   const hasReference = Boolean(modelAnswerMd?.trim() || (rubricHits && rubricHits.length > 0));
 
@@ -167,13 +156,7 @@ export default function DiagramViewerModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
-  // Fallback timer so the canvas always becomes visible even if mount callbacks are delayed.
-  useEffect(() => {
-    const fallback = window.setTimeout(() => setCanvasReady(true), 450);
-    return () => window.clearTimeout(fallback);
-  }, []);
+  }, [apiRef]);
 
   // Refresh Excalidraw layout offsets whenever the reference side panel toggles.
   useEffect(() => {
@@ -181,7 +164,7 @@ export default function DiagramViewerModal({
       apiRef.current?.refresh();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [showReference]);
+  }, [apiRef, showReference]);
 
   const zoomPercent = Math.round(zoomValue * 100);
   const minStop = VIEWER_ZOOM_STOPS[0];
@@ -316,29 +299,7 @@ export default function DiagramViewerModal({
 
           <div className={`h-full w-full transition-opacity duration-150 ${canvasReady ? 'opacity-100' : 'opacity-0'}`}>
             <Excalidraw
-              excalidrawAPI={(api) => {
-                apiRef.current = api;
-                if (!readyScheduledRef.current) {
-                  readyScheduledRef.current = true;
-                  readyRafRef.current[0] = window.requestAnimationFrame(() => {
-                    readyRafRef.current[1] = window.requestAnimationFrame(() => {
-                      if (!mountedRef.current) return;
-                      api.refresh();
-                      api.scrollToContent(undefined, {
-                        fitToViewport: true,
-                        viewportZoomFactor: 0.9,
-                        maxZoom: 1.5,
-                        animate: false,
-                      });
-                      const currentZoom = api.getAppState().zoom?.value;
-                      if (typeof currentZoom === 'number' && Number.isFinite(currentZoom)) {
-                        setZoomValue(currentZoom);
-                      }
-                      setCanvasReady(true);
-                    });
-                  });
-                }
-              }}
+              excalidrawAPI={handleExcalidrawAPI}
               theme={canvasTheme}
               viewModeEnabled={true}
               aiEnabled={false}

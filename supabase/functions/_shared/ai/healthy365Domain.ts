@@ -417,6 +417,22 @@ export const DATASET_USER_COUNT_MAX = 500;
 export const DATASET_DAYS_MIN = 14;
 export const DATASET_DAYS_MAX = 45;
 
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const AI_PROVIDERS = ['gemini', 'openai', 'anthropic'] as const;
+
+export function isAiProviderName(value: string): value is AiProviderName {
+  return (AI_PROVIDERS as readonly string[]).includes(value);
+}
+
+export function normalizeDifficulty(raw: unknown): DifficultyLevel {
+  const s = String(raw);
+  return s === 'intern' || s === 'junior' || s === 'mid' ? s : 'intern';
+}
+
+export function clampQuestionCount(raw: unknown, fallback = 13): number {
+  return Math.min(20, Math.max(5, Math.round(Number(raw)) || fallback));
+}
+
 export function isValidIsoDate(iso: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
   const d = new Date(`${iso}T00:00:00Z`);

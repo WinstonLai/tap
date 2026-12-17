@@ -3,6 +3,7 @@
 
 import {
   HEALTHY365_MODULES,
+  isHealthy365ModuleId,
   tablesForModules,
   type DifficultyLevel,
   type GeneratedAssessmentPayload,
@@ -16,7 +17,10 @@ export function buildMockVariationPayload(params: {
   difficulty: DifficultyLevel;
   seed: number;
 }): GeneratedAssessmentPayload {
-  const mods = params.modules.length ? params.modules : (['heart_rate_mvpa', 'steps_nsc', 'badges_healthpoints'] as Healthy365ModuleId[]);
+  const uniqueMods = [...new Set(params.modules.filter(isHealthy365ModuleId))];
+  const mods = uniqueMods.length
+    ? uniqueMods
+    : (['heart_rate_mvpa', 'steps_nsc', 'badges_healthpoints'] as Healthy365ModuleId[]);
   const tables = tablesForModules(mods);
   const tableList = tables.map((t) => `- \`${t.filename}\`: ${t.description}`).join('\n');
 

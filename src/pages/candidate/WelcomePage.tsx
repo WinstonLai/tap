@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DATA_BUCKET, errorMessage, supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
@@ -82,9 +82,28 @@ export default function WelcomePage() {
     }
   };
 
+  const introMd = useMemo(
+    () => (assessment ? withCodeEditorGuideline(assessment.intro_md) : ''),
+    [assessment?.intro_md],
+  );
+  const { totalMarks, sectionsWithMarks } = useMemo(() => {
+    const bySection = new Map<string, { title: string; marks: number }>();
+    let sum = 0;
+    for (const q of questions) {
+      const m = Number(q.max_score);
+      sum += m;
+      const cur = bySection.get(q.section);
+      if (cur) cur.marks += m;
+      else bySection.set(q.section, { title: q.section_title, marks: m });
+    }
+    return {
+      totalMarks: sum,
+      sectionsWithMarks: [...bySection.entries()],
+    };
+  }, [questions]);
+
   if (!candidate) return null;
   const started = candidate.status !== 'not_started';
-  const sections = [...new Map(questions.map((q) => [q.section, q.section_title])).entries()];
 
   return (
     <div className="min-h-screen">
@@ -114,7 +133,7 @@ export default function WelcomePage() {
                 <Badge tone="sky">Healthy 365 Data Engineering</Badge>
               </div>
               <h1 className="mb-4 text-2xl font-bold text-slate-800">{assessment.title}</h1>
-              <Markdown md={withCodeEditorGuideline(assessment.intro_md)} />
+              <Markdown md={introMd} />
             </>
           )}
         </section>
@@ -136,7 +155,7 @@ export default function WelcomePage() {
               <div className="flex justify-between">
                 <dt className="text-slate-500">Questions</dt>
                 <dd className="font-medium">
-                  {questions.length} · {questions.reduce((n, q) => n + Number(q.max_score), 0)} marks
+                  {questions.length} · {totalMarks} marks
                 </dd>
               </div>
             </dl>
@@ -177,20 +196,16 @@ export default function WelcomePage() {
             </div>
           )}
 
-          {sections.length > 0 && (
+          {sectionsWithMarks.length > 0 && (
             <div className="rounded-xl border border-slate-200 bg-surface p-5 shadow-sm">
               <h2 className="mb-2 font-semibold text-slate-800">Sections</h2>
               <ul className="space-y-1.5 text-sm">
-                {sections.map(([s, title]) => {
-                  const qs = questions.filter((q) => q.section === s);
-                  const marks = qs.reduce((n, q) => n + Number(q.max_score), 0);
-                  return (
-                    <li key={s} className="flex justify-between gap-2">
-                      <span className="text-slate-700">{title.replace(/^Section \w+: /, `${s}. `)}</span>
-                      <span className="shrink-0 text-slate-500">{marks} marks</span>
-                    </li>
-                  );
-                })}
+                {sectionsWithMarks.map(([s, { title, marks }]) => (
+                  <li key={s} className="flex justify-between gap-2">
+                    <span className="text-slate-700">{title.replace(/^Section \w+: /, `${s}. `)}</span>
+                    <span className="shrink-0 text-slate-500">{marks} marks</span>
+                  </li>
+                ))}
               </ul>
             </div>
           )}

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { errorMessage, supabase } from './supabase';
 import { safeStorage } from './safeStorage';
@@ -126,7 +126,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       sessionUserIdRef.current = nextSession?.user?.id ?? null;
-      setSession(nextSession);
+      setSession((prev) =>
+        prev?.access_token === nextSession?.access_token && prev?.user?.id === nextSession?.user?.id
+          ? prev
+          : nextSession,
+      );
       void resolveRole(nextSession);
     });
     return () => {
@@ -197,22 +201,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [setCandidateState, updateRole]);
 
-  return (
-    <AuthContext.Provider
-      value={{
-        session,
-        user: session?.user ?? null,
-        role,
-        candidate,
-        error,
-        refreshRole,
-        refreshCandidate,
-        signOut,
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
+  const contextValue = useMemo<AuthState>(
+    () => ({
+      session,
+      user: session?.user ?? null,
+      role,
+      candidate,
+      error,
+      refreshRole,
+      refreshCandidate,
+      signOut,
+    }),
+    [session, role, candidate, error, refreshRole, refreshCandidate, signOut],
   );
+
+  return <AuthContext.Provider value={contextValue}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth(): AuthState {

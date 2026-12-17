@@ -2,11 +2,16 @@ import type { DiagramScene } from './types';
 
 const FORBIDDEN_FILE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SAFE_IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+const validatedFileEntries = new WeakMap<object, string>();
 
 export function isSafeDiagramFileEntry(entry: unknown): entry is Record<string, unknown> {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
   const dataURL = (entry as Record<string, unknown>).dataURL;
-  return typeof dataURL === 'string' && SAFE_IMAGE_DATA_URL_RE.test(dataURL);
+  if (typeof dataURL !== 'string') return false;
+  if (validatedFileEntries.get(entry) === dataURL) return true;
+  if (!SAFE_IMAGE_DATA_URL_RE.test(dataURL)) return false;
+  validatedFileEntries.set(entry, dataURL);
+  return true;
 }
 
 export function sanitizeDiagramScene(

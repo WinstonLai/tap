@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { DATA_BUCKET, errorMessage, supabase } from '../../lib/supabase';
 import { withCodeEditorGuideline } from '../../lib/candidateInstructions';
@@ -9,7 +9,7 @@ import {
 } from '../../../supabase/functions/_shared/ai/healthy365Domain';
 import { checkRegexSafety, validateGeneratedAssessment } from '../../../supabase/functions/_shared/ai/validator';
 import AdminHeader from './AdminHeader';
-import { Alert, Badge, Button, ConfirmModal, Markdown, Modal, Spinner } from '../../components/ui';
+import { Alert, assessmentStatusTone, Badge, Button, ConfirmModal, Markdown, Modal, Spinner } from '../../components/ui';
 
 export default function AssessmentDetailPage() {
   const { assessmentId } = useParams();
@@ -41,6 +41,10 @@ export default function AssessmentDetailPage() {
   const [editIntro, setEditIntro] = useState('');
 
   const loadSeqRef = useRef(0);
+  const assessmentRef = useRef<Assessment | null>(null);
+  assessmentRef.current = assessment;
+  const questionsRef = useRef<Question[]>([]);
+  questionsRef.current = questions;
 
   const loadAll = useCallback(async () => {
     if (!assessmentId) return;
@@ -307,77 +311,85 @@ export default function AssessmentDetailPage() {
     }
   };
 
-  const handleSaveQuestion = async (
-    q: Question,
-    patch: { title: string; prompt_md: string; max_score: number; model_answer_md: string; rubric: RubricItem[] },
-  ) => {
-    if (!assessment) return;
-    setBusyAction(`save-${q.id}`);
-    setError(null);
-    try {
-      const [qRes, kRes] = await Promise.all([
-        supabase
-          .from('questions')
-          .update({ title: patch.title, prompt_md: patch.prompt_md, max_score: patch.max_score })
-          .eq('assessment_id', assessment.id)
-          .eq('id', q.id)
-          .select()
-          .single(),
-        supabase
-          .from('answer_key')
-          .upsert({
-            assessment_id: assessment.id,
-            question_id: q.id,
-            model_answer_md: patch.model_answer_md,
-            rubric: patch.rubric,
-          })
-          .select()
-          .single(),
-      ]);
-      // Sync whichever side succeeded so UI matches DB even on partial failure
-      if (qRes.data) {
-        const updatedQ = qRes.data as Question;
-        setQuestions((prev) => prev.map((x) => (x.id === q.id ? updatedQ : x)));
-      }
-      if (kRes.data) {
-        setKeys((prev) => ({ ...prev, [q.id]: kRes.data as AnswerKey }));
-      }
-      if (qRes.error || kRes.error) {
-        setError(await errorMessage(qRes.error ?? kRes.error));
-        return;
-      }
-
-      // Keep assessments.total_marks in sync after editing question max_score
-      const nextTotal = Math.round(
-        questions.reduce((sum, item) => sum + (item.id === q.id ? Number(patch.max_score) : Number(item.max_score)), 0) * 100,
-      ) / 100;
-      if (nextTotal > 0 && nextTotal !== Number(assessment.total_marks)) {
-        const { data: aUpd, error: aUpdErr } = await supabase
-          .from('assessments')
-          .update({ total_marks: nextTotal })
-          .eq('id', assessment.id)
-          .select()
-          .single();
-        if (aUpdErr) {
-          setError(`Saved ${q.id}, but could not sync total marks: ${await errorMessage(aUpdErr)}`);
+  const handleSaveQuestion = useCallback(
+    async (
+      q: Question,
+      patch: { title: string; prompt_md: string; max_score: number; model_answer_md: string; rubric: RubricItem[] },
+    ) => {
+      const currentAssessment = assessmentRef.current;
+      if (!currentAssessment) return;
+      setBusyAction(`save-${q.id}`);
+      setError(null);
+      try {
+        const [qRes, kRes] = await Promise.all([
+          supabase
+            .from('questions')
+            .update({ title: patch.title, prompt_md: patch.prompt_md, max_score: patch.max_score })
+            .eq('assessment_id', currentAssessment.id)
+            .eq('id', q.id)
+            .select()
+            .single(),
+          supabase
+            .from('answer_key')
+            .upsert({
+              assessment_id: currentAssessment.id,
+              question_id: q.id,
+              model_answer_md: patch.model_answer_md,
+              rubric: patch.rubric,
+            })
+            .select()
+            .single(),
+        ]);
+        // Sync whichever side succeeded so UI matches DB even on partial failure
+        if (qRes.data) {
+          const updatedQ = qRes.data as Question;
+          setQuestions((prev) => prev.map((x) => (x.id === q.id ? updatedQ : x)));
+        }
+        if (kRes.data) {
+          setKeys((prev) => ({ ...prev, [q.id]: kRes.data as AnswerKey }));
+        }
+        if (qRes.error || kRes.error) {
+          setError(await errorMessage(qRes.error ?? kRes.error));
           return;
         }
-        if (aUpd) setAssessment(aUpd as Assessment);
+
+        // Keep assessments.total_marks in sync after editing question max_score
+        const nextTotal =
+          Math.round(
+            questionsRef.current.reduce(
+              (sum, item) => sum + (item.id === q.id ? Number(patch.max_score) : Number(item.max_score)),
+              0,
+            ) * 100,
+          ) / 100;
+        if (nextTotal > 0 && nextTotal !== Number(currentAssessment.total_marks)) {
+          const { data: aUpd, error: aUpdErr } = await supabase
+            .from('assessments')
+            .update({ total_marks: nextTotal })
+            .eq('id', currentAssessment.id)
+            .select()
+            .single();
+          if (aUpdErr) {
+            setError(`Saved ${q.id}, but could not sync total marks: ${await errorMessage(aUpdErr)}`);
+            return;
+          }
+          if (aUpd) setAssessment(aUpd as Assessment);
+        }
+
+        setNotice(`Saved ${q.id}.`);
+      } catch (e) {
+        setError(await errorMessage(e));
+      } finally {
+        setBusyAction(null);
       }
+    },
+    [],
+  );
 
-      setNotice(`Saved ${q.id}.`);
-    } catch (e) {
-      setError(await errorMessage(e));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const openRegenerateQuestionModal = (qId: string) => {
+  const openRegenerateQuestionModal = useCallback((qId: string) => {
     setRegenQuestionId(qId);
     setRegenInstructions('');
     setModalError(null);
-  };
+  }, []);
 
   const handleConfirmRegenerateQuestion = async () => {
     if (!assessment || !regenQuestionId) return;
@@ -414,6 +426,11 @@ export default function AssessmentDetailPage() {
       setBusyAction(null);
     }
   };
+
+  const publishedIntroMd = useMemo(
+    () => (assessment ? withCodeEditorGuideline(assessment.intro_md) : ''),
+    [assessment?.intro_md],
+  );
 
   if (loading) {
     return (
@@ -456,7 +473,7 @@ export default function AssessmentDetailPage() {
         <div className="mb-6 flex flex-wrap items-start justify-between gap-4 rounded-xl border border-slate-200 bg-surface p-5 shadow-sm">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <Badge tone={assessment.status === 'published' ? 'emerald' : assessment.status === 'draft' ? 'amber' : 'slate'}>
+              <Badge tone={assessmentStatusTone(assessment.status)}>
                 {assessment.status}
               </Badge>
               <Badge tone="indigo">{assessment.cycle_name}</Badge>
@@ -740,7 +757,7 @@ export default function AssessmentDetailPage() {
               </div>
             </div>
           ) : (
-            <Markdown md={withCodeEditorGuideline(assessment.intro_md)} />
+            <Markdown md={publishedIntroMd} />
           )}
         </section>
 
@@ -757,8 +774,8 @@ export default function AssessmentDetailPage() {
               isDraft={isDraft}
               busy={Boolean(busyAction)}
               savingThis={busyAction === `save-${q.id}` || busyAction === `regen-${q.id}`}
-              onSave={(patch) => handleSaveQuestion(q, patch)}
-              onRegenerate={() => openRegenerateQuestionModal(q.id)}
+              onSave={handleSaveQuestion}
+              onRegenerate={openRegenerateQuestionModal}
             />
           ))}
         </section>
@@ -886,7 +903,7 @@ export default function AssessmentDetailPage() {
   );
 }
 
-function QuestionEditorCard({
+const QuestionEditorCard = memo(function QuestionEditorCard({
   question,
   answerKey,
   isDraft,
@@ -900,14 +917,17 @@ function QuestionEditorCard({
   isDraft: boolean;
   busy: boolean;
   savingThis: boolean;
-  onSave: (patch: {
-    title: string;
-    prompt_md: string;
-    max_score: number;
-    model_answer_md: string;
-    rubric: RubricItem[];
-  }) => void;
-  onRegenerate: () => void;
+  onSave: (
+    q: Question,
+    patch: {
+      title: string;
+      prompt_md: string;
+      max_score: number;
+      model_answer_md: string;
+      rubric: RubricItem[];
+    },
+  ) => Promise<void>;
+  onRegenerate: (questionId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState(question.title);
@@ -971,7 +991,7 @@ function QuestionEditorCard({
         };
       });
       setJsonErr(null);
-      onSave({
+      void onSave(question, {
         title: trimmedTitle,
         prompt_md: trimmedPrompt,
         max_score: maxScore,
@@ -1057,7 +1077,7 @@ function QuestionEditorCard({
               </div>
 
               <div className="flex justify-end gap-2">
-                <Button size="sm" variant="secondary" onClick={onRegenerate} disabled={busy}>
+                <Button size="sm" variant="secondary" onClick={() => onRegenerate(question.id)} disabled={busy}>
                   ✨ Regenerate with AI
                 </Button>
                 <Button size="sm" onClick={submitSave} disabled={busy}>
@@ -1085,4 +1105,4 @@ function QuestionEditorCard({
       )}
     </div>
   );
-}
+});

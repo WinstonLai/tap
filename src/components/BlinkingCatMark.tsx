@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { SquircleTileDefs, SquircleTileRects } from './icons';
 
 export default function BlinkingCatMark({
   className = 'h-14 w-14',
@@ -8,10 +9,6 @@ export default function BlinkingCatMark({
   animated?: boolean;
 }) {
   const uid = useId().replace(/:/g, '');
-  const bgId = `${uid}-bg`;
-  const auraTlId = `${uid}-aura-tl`;
-  const auraBrId = `${uid}-aura-br`;
-  const rimId = `${uid}-rim`;
   const furId = `${uid}-fur`;
   const earInnerId = `${uid}-ear-inner`;
 
@@ -24,38 +21,7 @@ export default function BlinkingCatMark({
       className={`rounded-[25%] ${className}`}
     >
       <defs>
-        <linearGradient id={bgId} x1="4" y1="2" x2="60" y2="62" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#052e2b" />
-          <stop offset="52%" stopColor="#073b3a" />
-          <stop offset="100%" stopColor="#0a2540" />
-        </linearGradient>
-        <radialGradient
-          id={auraTlId}
-          cx="0"
-          cy="0"
-          r="1"
-          gradientUnits="userSpaceOnUse"
-          gradientTransform="translate(14 12) rotate(45) scale(36)"
-        >
-          <stop offset="0%" stopColor="#a3e635" stopOpacity="0.34" />
-          <stop offset="100%" stopColor="#34d399" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient
-          id={auraBrId}
-          cx="0"
-          cy="0"
-          r="1"
-          gradientUnits="userSpaceOnUse"
-          gradientTransform="translate(54 54) rotate(-135) scale(34)"
-        >
-          <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.34" />
-          <stop offset="100%" stopColor="#8b5cf6" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id={rimId} x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#bef264" stopOpacity="0.55" />
-          <stop offset="50%" stopColor="#34d399" stopOpacity="0.35" />
-          <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.5" />
-        </linearGradient>
+        <SquircleTileDefs uid={uid} />
         <linearGradient id={furId} x1="16" y1="14" x2="48" y2="52" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="#fffbeb" />
           <stop offset="55%" stopColor="#fde68a" />
@@ -68,10 +34,7 @@ export default function BlinkingCatMark({
       </defs>
 
       {/* Matching squircle icon tile */}
-      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#${bgId})`} />
-      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#${auraTlId})`} />
-      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#${auraBrId})`} />
-      <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke={`url(#${rimId})`} strokeWidth="1.5" />
+      <SquircleTileRects uid={uid} />
 
       {/* Animated cat portrait */}
       <g className={animated ? 'brand-cat-head' : undefined}>

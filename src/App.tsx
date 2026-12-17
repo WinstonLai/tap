@@ -3,11 +3,11 @@ import { HashRouter, Navigate, Route, Routes, useNavigate } from 'react-router-d
 import { AuthProvider, useAuth } from './lib/auth';
 import { errorMessage, supabase } from './lib/supabase';
 import LoginPage from './pages/LoginPage';
-import WelcomePage from './pages/candidate/WelcomePage';
 import ScheduledGate from './pages/candidate/ScheduledGate';
-import SubmittedPage from './pages/candidate/SubmittedPage';
 import { Alert, Button, Spinner } from './components/ui';
 
+const WelcomePage = lazy(() => import('./pages/candidate/WelcomePage'));
+const SubmittedPage = lazy(() => import('./pages/candidate/SubmittedPage'));
 const AssessmentPage = lazy(() => import('./pages/candidate/AssessmentPage'));
 const CandidatesPage = lazy(() => import('./pages/admin/CandidatesPage'));
 const ReviewPage = lazy(() => import('./pages/admin/ReviewPage'));

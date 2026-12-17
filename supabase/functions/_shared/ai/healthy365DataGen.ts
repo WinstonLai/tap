@@ -52,29 +52,38 @@ function createRng(seed: number) {
   };
 }
 
+const CSV_SPECIAL_RE = /[",\r\n]/;
+const MS_PER_DAY = 86_400_000;
+const PAD2 = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
+
 function csvEscape(val: unknown): string {
   if (val === null || val === undefined) return '';
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
   const s = String(val);
-  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  if (CSV_SPECIAL_RE.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 }
 
 function toCsv(headers: string[], rows: unknown[][]): string {
-  const lines = [headers.join(',')];
-  for (const r of rows) {
-    lines.push(r.map(csvEscape).join(','));
+  const lines = new Array<string>(rows.length + 1);
+  lines[0] = headers.join(',');
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.length === 0) {
+      lines[i + 1] = '';
+      continue;
+    }
+    let line = csvEscape(r[0]);
+    for (let c = 1; c < r.length; c++) {
+      line += `,${csvEscape(r[c])}`;
+    }
+    lines[i + 1] = line;
   }
   return `${lines.join('\n')}\n`;
 }
 
-function addDays(baseIso: string, delta: number): string {
-  const d = new Date(`${baseIso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + delta);
-  return d.toISOString().slice(0, 10);
-}
-
 function pad2(n: number): string {
-  return String(n).padStart(2, '0');
+  return n >= 0 && n < 60 && Number.isInteger(n) ? PAD2[n] : String(n).padStart(2, '0');
 }
 
 function padN(n: number, len: number): string {
@@ -85,19 +94,17 @@ const KNOWN_DOMAIN_ANOMALIES = new Set<string>(
   Object.values(HEALTHY365_MODULES).flatMap((m) => m.anomalyTypes.map((a) => `${a.table}:${a.code}`)),
 );
 
-function anomalyRate(anomalies: AnomalySpec[], table: string, code: string, fallback = 0.03): number {
+function anomalyRate(
+  anomalies: AnomalySpec[],
+  hasRecognizedDomainOverride: boolean,
+  table: string,
+  code: string,
+  fallback = 0.03,
+): number {
   const found = anomalies.find((a) => a && typeof a === 'object' && a.table === table && a.code === code);
   if (found) return Math.min(0.15, Math.max(0.005, Number(found.rate) || fallback));
-  // Only suppress defaults when the spec explicitly requested at least one recognized non-`users` domain anomaly
-  // (or at least one recognized anomaly for this specific table). Prevents hallucinated or `users`-only codes from
-  // silently zeroing out all activity/wellness anomalies.
-  const hasRecognizedDomainOverride = anomalies.some(
-    (a) =>
-      a &&
-      typeof a === 'object' &&
-      a.table !== 'users' &&
-      KNOWN_DOMAIN_ANOMALIES.has(`${a.table}:${a.code}`),
-  );
+  // Only suppress defaults when the spec explicitly requested at least one recognized non-`users` domain anomaly.
+  // Prevents hallucinated or `users`-only codes from silently zeroing out all activity/wellness anomalies.
   return hasRecognizedDomainOverride ? 0 : fallback;
 }
 
@@ -139,9 +146,24 @@ export function synthesizeHealthy365Dataset(
   const userCount = Math.min(DATASET_USER_COUNT_MAX, Math.max(DATASET_USER_COUNT_MIN, Number(spec.user_count) || 200));
   const days = Math.min(DATASET_DAYS_MAX, Math.max(DATASET_DAYS_MIN, Number(spec.days) || 28));
   const startDate = typeof spec.start_date === 'string' && isValidIsoDate(spec.start_date) ? spec.start_date : '2026-10-01';
+  const startEpochMs = Date.parse(`${startDate}T00:00:00Z`);
+  const dateCache = new Map<number, string>([[0, startDate]]);
+  const dayFromStart = (offset: number): string => {
+    let iso = dateCache.get(offset);
+    if (iso === undefined) {
+      iso = new Date(startEpochMs + offset * MS_PER_DAY).toISOString().slice(0, 10);
+      dateCache.set(offset, iso);
+    }
+    return iso;
+  };
   const anomalies = Array.isArray(spec?.anomalies)
     ? spec.anomalies.filter((a): a is AnomalySpec => Boolean(a && typeof a === 'object'))
     : [];
+  const hasRecognizedDomainOverride = anomalies.some(
+    (a) => a.table !== 'users' && KNOWN_DOMAIN_ANOMALIES.has(`${a.table}:${a.code}`),
+  );
+  const rateFor = (table: string, code: string, fallback = 0.03) =>
+    anomalyRate(anomalies, hasRecognizedDomainOverride, table, code, fallback);
   const rawModules = Array.isArray(spec?.modules) ? spec.modules.filter(isHealthy365ModuleId) : [];
   const mods = new Set(rawModules);
 
@@ -176,7 +198,7 @@ export function synthesizeHealthy365Dataset(
     let area = pick(SINGAPORE_PLANNING_AREAS);
     const device = pick(TRACKER_MODELS);
     const enrolled = rng() < 0.62;
-    const joinedDate = addDays(startDate, -randInt(15, 720));
+    const joinedDate = dayFromStart(-randInt(15, 720));
 
     // Inject small realistic demographic dirtiness (~2%)
     let ageCell: number | string = age;
@@ -213,9 +235,9 @@ export function synthesizeHealthy365Dataset(
     const impossibleBpmIds: string[] = [];
     const dupHrIds: string[] = [];
     const utcDriftIds: string[] = [];
-    const impossibleRate = anomalyRate(anomalies, 'heart_rate_telemetry', 'impossible_bpm', 0.025);
-    const dupRate = anomalyRate(anomalies, 'heart_rate_telemetry', 'duplicate_hr_sync', 0.03);
-    const driftRate = anomalyRate(anomalies, 'heart_rate_telemetry', 'utc_sgt_drift', 0.025);
+    const impossibleRate = rateFor('heart_rate_telemetry', 'impossible_bpm', 0.025);
+    const dupRate = rateFor('heart_rate_telemetry', 'duplicate_hr_sync', 0.03);
+    const driftRate = rateFor('heart_rate_telemetry', 'utc_sgt_drift', 0.025);
 
     let readingSeq = 1;
     // Generate ~160 workout sessions (6 to 22 mins each) -> ~2,200 minute-level rows
@@ -223,7 +245,7 @@ export function synthesizeHealthy365Dataset(
     for (let s = 0; s < sessionCount; s++) {
       const u = pick(users);
       const dayOffset = randInt(0, days - 1);
-      const dateStr = addDays(startDate, dayOffset);
+      const dateStr = dayFromStart(dayOffset);
       const startHour = pick([6, 7, 17, 18, 19, 20]);
       const startMin = randInt(0, 35);
       // Mix of <10 min short bouts (6-9 mins, shouldn't qualify for MVPA!) and qualifying 10-22 min bouts
@@ -288,16 +310,16 @@ export function synthesizeHealthy365Dataset(
     const overlapIds: string[] = [];
     const extremeIds: string[] = [];
     const lateIds: string[] = [];
-    const overlapRate = anomalyRate(anomalies, 'daily_steps', 'multi_device_overlap', 0.045);
-    const extremeRate = anomalyRate(anomalies, 'daily_steps', 'extreme_or_negative_steps', 0.02);
-    const lateRate = anomalyRate(anomalies, 'daily_steps', 'late_arriving_sync', 0.05);
+    const overlapRate = rateFor('daily_steps', 'multi_device_overlap', 0.045);
+    const extremeRate = rateFor('daily_steps', 'extreme_or_negative_steps', 0.02);
+    const lateRate = rateFor('daily_steps', 'late_arriving_sync', 0.05);
 
     let seq = 1;
     const activeUsers = users.slice(0, Math.min(users.length, 140));
     for (const u of activeUsers) {
       for (let d = 0; d < days; d++) {
         if (rng() < 0.25) continue; // natural non-sync days
-        const actDate = addDays(startDate, d);
+        const actDate = dayFromStart(d);
         const baseSteps = randInt(2200, 14500);
         let steps = baseSteps;
         let dist = Math.round(steps * 0.00074 * 100) / 100;
@@ -308,7 +330,7 @@ export function synthesizeHealthy365Dataset(
           syncLagDays = randInt(4, 9);
           lateIds.push(stepId);
         }
-        const syncDate = addDays(actDate, syncLagDays);
+        const syncDate = syncLagDays === 0 ? actDate : dayFromStart(d + syncLagDays);
         const baseSyncTs = `${actDate}T${pad2(randInt(7, 23))}:${pad2(randInt(0, 59))}:00+08:00`;
         const syncTs = syncLagDays > 0
           ? `${syncDate}T${pad2(randInt(7, 23))}:${pad2(randInt(0, 59))}:00+08:00`
@@ -363,9 +385,9 @@ export function synthesizeHealthy365Dataset(
     const dupQrIds: string[] = [];
     const nullCalIds: string[] = [];
     const badGradeIds: string[] = [];
-    const dupQrRate = anomalyRate(anomalies, 'meal_logs', 'duplicate_qr_scan', 0.04);
-    const nullCalRate = anomalyRate(anomalies, 'meal_logs', 'null_calories', 0.03);
-    const badGradeRate = anomalyRate(anomalies, 'meal_logs', 'invalid_nutri_grade', 0.025);
+    const dupQrRate = rateFor('meal_logs', 'duplicate_qr_scan', 0.04);
+    const nullCalRate = rateFor('meal_logs', 'null_calories', 0.03);
+    const badGradeRate = rateFor('meal_logs', 'invalid_nutri_grade', 0.025);
 
     let seq = 1;
     const mealCount = Math.min(2400, Math.max(1000, userCount * 8));
@@ -373,7 +395,7 @@ export function synthesizeHealthy365Dataset(
       const u = pick(users);
       const dish = pick(SINGAPORE_MEALS);
       const d = randInt(0, days - 1);
-      const dateStr = addDays(startDate, d);
+      const dateStr = dayFromStart(d);
       const hourByPeriod = { breakfast: randInt(7, 9), lunch: randInt(12, 13), dinner: randInt(18, 20), snack: randInt(14, 16) };
       const hh = hourByPeriod[dish.period];
       const mm = randInt(0, 58);
@@ -432,9 +454,9 @@ export function synthesizeHealthy365Dataset(
     const invertedIds: string[] = [];
     const overlapGoalIds: string[] = [];
     const nonPosIds: string[] = [];
-    const invRate = anomalyRate(anomalies, 'user_goals', 'inverted_goal_dates', 0.03);
-    const ovRate = anomalyRate(anomalies, 'user_goals', 'overlapping_active_goals', 0.04);
-    const npRate = anomalyRate(anomalies, 'user_goals', 'non_positive_target', 0.025);
+    const invRate = rateFor('user_goals', 'inverted_goal_dates', 0.03);
+    const ovRate = rateFor('user_goals', 'overlapping_active_goals', 0.04);
+    const npRate = rateFor('user_goals', 'non_positive_target', 0.025);
 
     const templates = [
       { type: 'daily_steps', targets: [5000, 7500, 10000], challenge: 'National Steps Challenge' },
@@ -456,14 +478,16 @@ export function synthesizeHealthy365Dataset(
         const tpl = shuffled[g];
         const goalId = `GL-${padN(seq++, 5)}`;
         let target = pick(tpl.targets);
-        let gStart = addDays(startDate, -randInt(0, 14));
-        const baseEnd = addDays(gStart, randInt(28, 90));
+        const startOffset = -randInt(0, 14);
+        const endSpan = randInt(28, 90);
+        const gStart = dayFromStart(startOffset);
+        const baseEnd = dayFromStart(startOffset + endSpan);
         let gEnd = baseEnd;
         const status = rng() < 0.78 ? 'active' : rng() < 0.92 ? 'completed' : 'cancelled';
 
         let isInverted = false;
         if (rng() < invRate) {
-          gEnd = addDays(gStart, -randInt(5, 20));
+          gEnd = dayFromStart(startOffset - randInt(5, 20));
           invertedIds.push(goalId);
           isInverted = true;
         }
@@ -476,7 +500,16 @@ export function synthesizeHealthy365Dataset(
 
         if (status === 'active' && !isInverted && rng() < ovRate) {
           const ovId = `GL-${padN(seq++, 5)}`;
-          goalRows.push([ovId, u.userId, tpl.type, pick(tpl.targets), 'Personal Goal', addDays(gStart, 5), addDays(baseEnd, 15), 'active']);
+          goalRows.push([
+            ovId,
+            u.userId,
+            tpl.type,
+            pick(tpl.targets),
+            'Personal Goal',
+            dayFromStart(startOffset + 5),
+            dayFromStart(startOffset + endSpan + 15),
+            'active',
+          ]);
           overlapGoalIds.push(ovId);
         }
       }
@@ -503,7 +536,7 @@ export function synthesizeHealthy365Dataset(
   if (mods.has('badges_healthpoints')) {
     const badgeRows: unknown[][] = [];
     const orphanBadgeIds: string[] = [];
-    const orphanRate = anomalyRate(anomalies, 'badge_awards', 'orphaned_badge_user', 0.03);
+    const orphanRate = rateFor('badge_awards', 'orphaned_badge_user', 0.03);
 
     let bSeq = 1;
     for (const u of users) {
@@ -511,7 +544,7 @@ export function synthesizeHealthy365Dataset(
       for (let k = 0; k < unlocks; k++) {
         const badge = pick(BADGE_CATALOG);
         const awardId = `BDG-${padN(bSeq++, 5)}`;
-        const ts = `${addDays(startDate, randInt(0, days - 1))}T${pad2(randInt(8, 22))}:${pad2(randInt(0, 59))}:00+08:00`;
+        const ts = `${dayFromStart(randInt(0, days - 1))}T${pad2(randInt(8, 22))}:${pad2(randInt(0, 59))}:00+08:00`;
         badgeRows.push([awardId, u.userId, badge.code, badge.name, ts, badge.criteria]);
       }
     }
@@ -521,7 +554,7 @@ export function synthesizeHealthy365Dataset(
       const badge = pick(BADGE_CATALOG);
       const awardId = `BDG-${padN(bSeq++, 5)}`;
       const fakeUser = `H365-${9000 + o}`;
-      const ts = `${addDays(startDate, randInt(0, days - 1))}T12:00:00+08:00`;
+      const ts = `${dayFromStart(randInt(0, days - 1))}T12:00:00+08:00`;
       badgeRows.push([awardId, fakeUser, badge.code, badge.name, ts, badge.criteria]);
       orphanBadgeIds.push(awardId);
     }
@@ -541,8 +574,8 @@ export function synthesizeHealthy365Dataset(
     const hpRows: unknown[][] = [];
     const dupCreditIds: string[] = [];
     const negBalIds: string[] = [];
-    const dupCreditRate = anomalyRate(anomalies, 'healthpoints_ledger', 'duplicate_points_credit', 0.035);
-    const negBalRate = anomalyRate(anomalies, 'healthpoints_ledger', 'negative_balance_redeem', 0.025);
+    const dupCreditRate = rateFor('healthpoints_ledger', 'duplicate_points_credit', 0.035);
+    const negBalRate = rateFor('healthpoints_ledger', 'negative_balance_redeem', 0.025);
 
     const earnSources = [
       { source: 'daily_steps_tier', pts: 40 },
@@ -550,6 +583,9 @@ export function synthesizeHealthy365Dataset(
       { source: 'hcs_qr_scan', pts: 30 },
       { source: 'meal_log', pts: 20 },
     ];
+    const bonusTs = `${startDate}T08:00:00+08:00`;
+    // Always stamp redemptions after the latest possible earn timestamp (22:59:00+08:00) on the final day
+    const redeemTs = `${dayFromStart(days - 1)}T23:30:00+08:00`;
     let tSeq = 1;
     for (const u of users) {
       let balance = 0;
@@ -558,7 +594,6 @@ export function synthesizeHealthy365Dataset(
         const bonusTxnId = `HP-${padN(tSeq++, 6)}`;
         const bonusRefId = `EVT-${padN(tSeq, 6)}`;
         const bonusPts = rng() < 0.35 ? 1000 : 500;
-        const bonusTs = `${startDate}T08:00:00+08:00`;
         balance += bonusPts;
         hpRows.push([bonusTxnId, u.userId, bonusTs, 'earn', 'mvpa_weekly', bonusPts, bonusRefId]);
       }
@@ -568,7 +603,7 @@ export function synthesizeHealthy365Dataset(
         const src = pick(earnSources);
         const txnId = `HP-${padN(tSeq++, 6)}`;
         const refId = `EVT-${padN(tSeq, 6)}`;
-        const ts = `${addDays(startDate, randInt(0, days - 1))}T${pad2(randInt(7, 22))}:${pad2(randInt(0, 59))}:00+08:00`;
+        const ts = `${dayFromStart(randInt(0, days - 1))}T${pad2(randInt(7, 22))}:${pad2(randInt(0, 59))}:00+08:00`;
         balance += src.pts;
         hpRows.push([txnId, u.userId, ts, 'earn', src.source, src.pts, refId]);
 
@@ -582,15 +617,13 @@ export function synthesizeHealthy365Dataset(
       if (rng() < 0.35) {
         const reward = pick(HEALTHPOINTS_REWARDS);
         const txnId = `HP-${padN(tSeq++, 6)}`;
-        // Always stamp redemptions after the latest possible earn timestamp (22:59:00+08:00) on the final day
-        const ts = `${addDays(startDate, days - 1)}T23:30:00+08:00`;
         if (balance >= reward.cost) {
           balance -= reward.cost;
-          hpRows.push([txnId, u.userId, ts, 'redeem', reward.name, -reward.cost, `RDM-${padN(tSeq, 5)}`]);
+          hpRows.push([txnId, u.userId, redeemTs, 'redeem', reward.name, -reward.cost, `RDM-${padN(tSeq, 5)}`]);
         } else if (rng() < negBalRate * 4) {
           // Over-redemption or inverted sign bug
           const pts = rng() < 0.5 ? -reward.cost : reward.cost;
-          hpRows.push([txnId, u.userId, ts, 'redeem', reward.name, pts, `RDM-${padN(tSeq, 5)}`]);
+          hpRows.push([txnId, u.userId, redeemTs, 'redeem', reward.name, pts, `RDM-${padN(tSeq, 5)}`]);
           negBalIds.push(txnId);
         }
       }
@@ -617,8 +650,8 @@ export function synthesizeHealthy365Dataset(
     const sleepRows: unknown[][] = [];
     const stageMismatchIds: string[] = [];
     const midnightInvIds: string[] = [];
-    const stageRate = anomalyRate(anomalies, 'sleep_logs', 'sleep_stage_mismatch', 0.04);
-    const invRate = anomalyRate(anomalies, 'sleep_logs', 'sleep_end_before_start', 0.03);
+    const stageRate = rateFor('sleep_logs', 'sleep_stage_mismatch', 0.04);
+    const invRate = rateFor('sleep_logs', 'sleep_end_before_start', 0.03);
 
     let seq = 1;
     const sleepUsers = users.slice(0, Math.min(users.length, 120));
@@ -626,7 +659,7 @@ export function synthesizeHealthy365Dataset(
       for (let d = 0; d < Math.min(days, 21); d++) {
         if (rng() < 0.35) continue;
         const sleepId = `SLP-${padN(seq++, 6)}`;
-        const nightDate = addDays(startDate, d);
+        const nightDate = dayFromStart(d);
         const startHour = pick([22, 23, 0]);
         const startMin = randInt(0, 55);
         const durMins = randInt(310, 510);
@@ -635,12 +668,13 @@ export function synthesizeHealthy365Dataset(
         const awake = randInt(10, 35);
         let light = Math.max(30, durMins - deep - rem - awake);
 
-        const actualStartDate = startHour === 0 ? addDays(nightDate, 1) : nightDate;
+        const nextNightDate = dayFromStart(d + 1);
+        const actualStartDate = startHour === 0 ? nextNightDate : nightDate;
         const startIso = `${actualStartDate}T${pad2(startHour)}:${pad2(startMin)}:00+08:00`;
 
         const wakeTotal = startHour * 60 + startMin + durMins;
         const crossesMidnight = startHour >= 22 && wakeTotal >= 1440;
-        const wakeDate = crossesMidnight ? addDays(nightDate, 1) : actualStartDate;
+        const wakeDate = crossesMidnight ? nextNightDate : actualStartDate;
         const wakeH = Math.floor((wakeTotal % 1440) / 60);
         const wakeM = wakeTotal % 60;
         let endIso = `${wakeDate}T${pad2(wakeH)}:${pad2(wakeM)}:00+08:00`;

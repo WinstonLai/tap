@@ -13,7 +13,7 @@ import {
 } from '../../../supabase/functions/_shared/ai/healthy365Domain';
 import { formatDateTime } from '../../lib/format';
 import AdminHeader from './AdminHeader';
-import { Alert, Badge, Button, Modal, Spinner } from '../../components/ui';
+import { Alert, assessmentStatusTone, Badge, Button, Modal, Spinner } from '../../components/ui';
 
 interface AiStatusInfo {
   configuredProviders: AiProviderName[];
@@ -208,9 +208,6 @@ export default function AssessmentsPage() {
     }
   };
 
-  const statusTone = (status: Assessment['status']) =>
-    status === 'published' ? 'emerald' : status === 'draft' ? 'amber' : 'slate';
-
   return (
     <div className="min-h-screen">
       <AdminHeader />
@@ -249,7 +246,7 @@ export default function AssessmentsPage() {
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <Badge tone={statusTone(a.status)}>{a.status}</Badge>
+                      <Badge tone={assessmentStatusTone(a.status)}>{a.status}</Badge>
                       <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">{a.cycle_name}</span>
                     </div>
                     <span className="font-mono text-xs text-slate-500">{a.total_marks} marks</span>

@@ -1,5 +1,5 @@
 import type { Answer, AnswerKey, DiagramScene, Mark, Question, RubricHit, RubricItem } from './types';
-import { checkRegexSafety } from '../../supabase/functions/_shared/ai/validator';
+import { compileSafeRegex } from '../../supabase/functions/_shared/ai/validator';
 import { hasDiagramContent } from './diagramScene';
 
 // rich_text_plain is deliberately not read: derive plain text from rich_text_json so candidates
@@ -197,17 +197,10 @@ export function answerSources(answer: AnswerLike, limit = MAX_SCAN_CHARS, allowD
 }
 
 export function isAnswered(answer: AnswerLike): boolean {
-  const s = answerSources(answer, 2000);
-  return Boolean(s.text.trim() || s.code.trim() || hasDiagramContent(answer?.diagram_scene));
-}
-
-function safeRegex(pattern: string): RegExp | null {
-  if (checkRegexSafety(pattern)) return null;
-  try {
-    return new RegExp(pattern, 'i');
-  } catch {
-    return null;
-  }
+  if (!answer) return false;
+  if ((answer.code ?? '').slice(0, 2000).trim()) return true;
+  if (hasDiagramContent(answer.diagram_scene)) return true;
+  return Boolean(richTextToPlain(answer.rich_text_json, 2000).trim());
 }
 
 export function scoreAnswer(
@@ -224,7 +217,7 @@ export function scoreAnswer(
     let haystack = usedCodeFallback ? sources.text : sources[srcKey];
     if (srcKey === 'text' && allowDiagram) haystack = `${sources.text}\n${sources.diagram}`;
     const patterns = Array.isArray(item.patterns) ? item.patterns : [];
-    const regexes = patterns.map(safeRegex).filter((r): r is RegExp => r !== null);
+    const regexes = patterns.map(compileSafeRegex).filter((r): r is RegExp => r !== null);
     const matched =
       haystack.trim().length > 0 &&
       regexes.length > 0 &&

@@ -9,16 +9,22 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import {
+  clampQuestionCount,
   HEALTHY365_MODULES,
+  isAiProviderName,
   isHealthy365ModuleId,
+  normalizeDifficulty,
   slugify,
   VARIATION_PRESETS,
   type AiProviderName,
-  type DifficultyLevel,
   type GeneratedAssessmentPayload,
   type Healthy365ModuleId,
 } from '../supabase/functions/_shared/ai/healthy365Domain.ts';
-import { callLlmJson, DEFAULT_MODELS, extractJsonObject } from '../supabase/functions/_shared/ai/llmProviders.ts';
+import {
+  callLlmJson,
+  extractJsonObject,
+  resolveProviderModel,
+} from '../supabase/functions/_shared/ai/llmProviders.ts';
 import {
   ASSESSMENT_JSON_SCHEMA,
   buildRepairPrompt,
@@ -131,10 +137,8 @@ Options:
   }
 
   const variationTheme = String(args.theme || preset.defaultTheme);
-  const difficulty = (['intern', 'junior', 'mid'].includes(String(args.difficulty))
-    ? String(args.difficulty)
-    : 'intern') as DifficultyLevel;
-  const questionCount = Math.min(20, Math.max(5, Number(args.questions) || 13));
+  const difficulty = normalizeDifficulty(args.difficulty);
+  const questionCount = clampQuestionCount(args.questions, 13);
 
   let seed: number;
   if (args.seed !== undefined && args.seed !== true) {
@@ -151,6 +155,7 @@ Options:
   const allowInvalid = Boolean(args['allow-invalid']);
 
   let payload: GeneratedAssessmentPayload;
+  let precheckedValidation: ReturnType<typeof validateGeneratedAssessment> | null = null;
   let providerUsed = 'mock';
   let modelUsed = 'offline-smoke-fixture';
 
@@ -160,20 +165,22 @@ Options:
   } else {
     const envDefault = (process.env.AI_PROVIDER || 'gemini').toLowerCase();
     const providerRaw = String(args.provider || envDefault).toLowerCase();
-    if (!(['gemini', 'openai', 'anthropic'] as const).includes(providerRaw as AiProviderName)) {
+    if (!isAiProviderName(providerRaw)) {
       console.error(`Error: Unknown --provider "${providerRaw}". Choose gemini, openai, or anthropic.`);
       process.exit(1);
     }
-    const provider = providerRaw as AiProviderName;
+    const provider = providerRaw;
     const keyMap: Record<AiProviderName, string | undefined> = {
       gemini: process.env.GEMINI_API_KEY,
       openai: process.env.OPENAI_API_KEY,
       anthropic: process.env.ANTHROPIC_API_KEY,
     };
     const apiKey = keyMap[provider] ?? '';
-    const genericModel = provider === envDefault ? process.env.AI_MODEL : undefined;
-    const model = String(
-      args.model || process.env[`${provider.toUpperCase()}_MODEL`] || genericModel || DEFAULT_MODELS[provider],
+    const model = resolveProviderModel(
+      provider,
+      envDefault,
+      (name) => process.env[name],
+      args.model ? String(args.model) : undefined,
     );
     if (!apiKey) {
       console.error(`Error: ${provider.toUpperCase()}_API_KEY is not set in environment or .env.cli.`);
@@ -193,7 +200,9 @@ Options:
     modelUsed = llmRes.model;
 
     const check1 = validateGeneratedAssessment(payload);
-    if (!check1.valid) {
+    if (check1.valid) {
+      precheckedValidation = check1;
+    } else {
       console.log(`[CLI] Running 1-shot AI repair pass for ${check1.errors.length} validation issue(s)...`);
       const repaired = await callLlmJson(
         { provider, apiKey, model: llmRes.model, temperature: 0.2, jsonSchema: ASSESSMENT_JSON_SCHEMA },
@@ -205,7 +214,7 @@ Options:
     }
   }
 
-  const validation = validateGeneratedAssessment(payload);
+  const validation = precheckedValidation ?? validateGeneratedAssessment(payload);
   console.log(
     `[CLI] Validation: ${validation.valid ? 'PASSED' : 'HAS ISSUES'} (${validation.questionCount} questions, ${validation.totalMarks} marks)`,
   );
@@ -222,7 +231,7 @@ Options:
 
   // Stage 2: Deterministic Healthy 365 synthetic CSVs & ZIP
   const synthesized = synthesizeHealthy365Dataset(payload.dataset_spec, seed, payload.assessment_info.title);
-  const zipBytes = await buildZip(synthesized.files.map((f) => ({ filename: f.filename, content: f.content })));
+  const zipBytes = await buildZip(synthesized.files);
 
   const slug = `${slugify(`${cycleName}-${variationTheme}`).slice(0, 48)}-${seed}`;
   const outDir = resolve('private', 'variations', slug);

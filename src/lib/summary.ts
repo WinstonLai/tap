@@ -44,39 +44,59 @@ export function rankSummary(
   const isCrossVariation = distinctAssessments.size > 1;
 
   const allSectionSet = new Set<string>();
-  for (const c of candidates) {
-    for (const q of questionsByAssessment[c.assessment_id] ?? []) {
+  const assessmentMeta = new Map<string, { maxTotal: number; bySection: Record<string, Question[]> }>();
+  for (const assessmentId of distinctAssessments) {
+    const qs = questionsByAssessment[assessmentId] ?? [];
+    const bySection: Record<string, Question[]> = {};
+    let sumMax = 0;
+    for (const q of qs) {
       allSectionSet.add(q.section);
+      sumMax += Number(q.max_score);
+      (bySection[q.section] ??= []).push(q);
     }
+    const assessment = assessmentsById[assessmentId];
+    assessmentMeta.set(assessmentId, {
+      maxTotal: sumMax || Number(assessment?.total_marks ?? 100),
+      bySection,
+    });
   }
   const sectionCodes = [...allSectionSet].sort();
 
   const rawRows: SummaryRow[] = candidates.map((c) => {
     const qs = questionsByAssessment[c.assessment_id] ?? [];
     const cMarks = marksByCandidate[c.id] ?? {};
-    const scoredCount =
-      qs.length > 0
-        ? qs.filter((q) => isScoredMark(cMarks[q.id])).length
-        : Object.values(cMarks).filter(isScoredMark).length;
+    const meta = assessmentMeta.get(c.assessment_id)!;
+
+    let scoredCount = 0;
+    let totalSum = 0;
+    if (qs.length > 0) {
+      for (const q of qs) {
+        const m = cMarks[q.id];
+        if (isScoredMark(m)) scoredCount += 1;
+        totalSum += effectiveScore(m);
+      }
+    } else {
+      for (const m of Object.values(cMarks)) {
+        if (isScoredMark(m)) scoredCount += 1;
+      }
+    }
     const hasMarks = scoredCount > 0;
     const hasCompleteMarks = qs.length > 0 ? scoredCount === qs.length : scoredCount > 0;
     const assessment = assessmentsById[c.assessment_id];
-    const maxTotal = qs.reduce((s, q) => s + Number(q.max_score), 0) || Number(assessment?.total_marks ?? 100);
 
     const sectionScores: Record<string, number | null> = {};
     for (const sec of sectionCodes) {
-      const secQs = qs.filter((q) => q.section === sec);
-      if (!secQs.length || !hasMarks) {
+      const secQs = meta.bySection[sec];
+      if (!secQs?.length || !hasMarks) {
         sectionScores[sec] = null;
       } else {
-        const sum = secQs.reduce((s, q) => s + effectiveScore(cMarks[q.id]), 0);
+        let sum = 0;
+        for (const q of secQs) sum += effectiveScore(cMarks[q.id]);
         sectionScores[sec] = Math.round(sum * 10) / 10;
       }
     }
 
-    const total = hasMarks
-      ? Math.round(qs.reduce((s, q) => s + effectiveScore(cMarks[q.id]), 0) * 10) / 10
-      : null;
+    const total = hasMarks ? Math.round(totalSum * 10) / 10 : null;
 
     return {
       rank: null,
@@ -85,7 +105,7 @@ export function rankSummary(
       cycleName: assessment?.cycle_name ?? '—',
       sectionScores,
       total,
-      maxTotal,
+      maxTotal: meta.maxTotal,
       hasMarks,
       hasCompleteMarks,
       elapsed: elapsedSeconds(c.started_at, c.submitted_at),

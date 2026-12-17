@@ -2,7 +2,9 @@
 // single-question regenerations, and validation-repair passes.
 
 import {
+  clampQuestionCount,
   HEALTHY365_MODULES,
+  isHealthy365ModuleId,
   tablesForModules,
   type DifficultyLevel,
   type GeneratedAssessmentPayload,
@@ -21,9 +23,10 @@ export interface GenerationRequestParams {
 }
 
 function formatSchemaContext(modules: Healthy365ModuleId[]): string {
-  const tables = tablesForModules(modules);
-  const rules = modules.flatMap((m) => HEALTHY365_MODULES[m]?.hpbRules ?? []);
-  const anomalies = modules.flatMap((m) => {
+  const uniqueMods = [...new Set(modules.filter(isHealthy365ModuleId))];
+  const tables = tablesForModules(uniqueMods);
+  const rules = uniqueMods.flatMap((m) => HEALTHY365_MODULES[m]?.hpbRules ?? []);
+  const anomalies = uniqueMods.flatMap((m) => {
     const def = HEALTHY365_MODULES[m];
     if (!def) return [];
     return def.anomalyTypes.map((a) => `- table "${a.table}", code "${a.code}": ${a.description}`);
@@ -125,14 +128,7 @@ export const ASSESSMENT_JSON_SCHEMA: Record<string, unknown> = {
           type: 'array',
           items: {
             type: 'string',
-            enum: [
-              'heart_rate_mvpa',
-              'steps_nsc',
-              'meal_logging_edsh',
-              'goals_challenges',
-              'badges_healthpoints',
-              'sleep_wellness',
-            ],
+            enum: Object.keys(HEALTHY365_MODULES),
           },
         },
         anomalies: {
@@ -163,7 +159,7 @@ export interface BlueprintSlot {
 
 /** Deterministic per-question mark allocation across sections A–D summing to EXACTLY 100. */
 export function buildMarkBlueprint(questionCount = 13): BlueprintSlot[] {
-  const n = Math.min(20, Math.max(5, Math.round(questionCount) || 13));
+  const n = clampQuestionCount(questionCount, 13);
 
   if (n === 13) {
     return [

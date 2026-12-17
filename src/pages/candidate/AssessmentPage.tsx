@@ -6,14 +6,16 @@ import type { Answer, AnswerPatch, Assessment, CodeLanguage, Question } from '..
 import { formatDateTimeSgt, formatDuration } from '../../lib/format';
 import { describeCandidateRpcError } from '../../lib/saveErrors';
 import { isAnswered } from '../../lib/marking';
+import { createEmptyAnswer } from '../../lib/recovery';
 import { useActiveTimer } from '../../lib/useActiveTimer';
 import { useAutosave } from '../../lib/useAutosave';
 import { flushAllDiagrams, hasDirtyDiagrams } from '../../lib/diagramFlush';
 import CandidateHeader from '../../components/CandidateHeader';
 import RichTextEditor from '../../components/RichTextEditor';
-import CodeEditor from '../../components/CodeEditor';
 import { Alert, Badge, Button, Markdown, Modal, Spinner } from '../../components/ui';
 
+const loadCodeEditor = () => import('../../components/CodeEditor');
+const CodeEditor = lazy(loadCodeEditor);
 const loadDiagramEditor = () => import('../../components/DiagramEditor');
 const DiagramEditor = lazy(loadDiagramEditor);
 
@@ -164,41 +166,64 @@ export default function AssessmentPage() {
     };
   }, [candidate?.id, candidate?.assessment_id, loadNonce]);
 
-  // Warm the lazy Excalidraw bundle in the background if this assessment includes a diagram question.
+  // Warm lazy editor bundles in the background when this variation includes code or diagram questions.
   useEffect(() => {
-    if (!questions.some((q) => q.answer_type === 'diagram_plus_text')) return;
+    const hasCode = questions.some((q) => q.answer_type === 'code');
+    const hasDiagram = questions.some((q) => q.answer_type === 'diagram_plus_text');
+    if (!hasCode && !hasDiagram) return;
     const id = window.setTimeout(() => {
-      void loadDiagramEditor();
+      if (hasCode) void loadCodeEditor();
+      if (hasDiagram) void loadDiagramEditor();
     }, 250);
     return () => window.clearTimeout(id);
   }, [questions]);
 
   const currentQ = useMemo(() => questions.find((q) => q.id === activeId) ?? questions[0] ?? null, [questions, activeId]);
   const currentIdx = currentQ ? questions.findIndex((q) => q.id === currentQ.id) : -1;
+  const candidateId = candidate?.id;
+  const candidateAssessmentId = candidate?.assessment_id;
 
-  const updateAnswer = (questionId: string, patch: AnswerPatch, channel: 'main' | 'diagram' = 'main') => {
-    if (!candidate) return;
-    setAnswers((prev) => {
-      const existing: Answer = prev[questionId] ?? {
-        candidate_id: candidate.id,
-        assessment_id: candidate.assessment_id,
-        question_id: questionId,
-        rich_text_json: null,
-        rich_text_html: null,
-        rich_text_plain: null,
-        code: null,
-        code_language: 'sql',
-        diagram_scene: null,
-        diagram_png: null,
-        updated_at: new Date().toISOString(),
-      };
-      return {
-        ...prev,
-        [questionId]: { ...existing, ...patch },
-      };
-    });
-    enqueue(questionId, patch, channel, 800, serverUpdatedAtRef.current[questionId] ?? null);
-  };
+  const updateAnswer = useCallback(
+    (questionId: string, patch: AnswerPatch, channel: 'main' | 'diagram' = 'main') => {
+      if (!candidateId || !candidateAssessmentId) return;
+      setAnswers((prev) => {
+        const existing: Answer =
+          prev[questionId] ?? createEmptyAnswer(candidateId, candidateAssessmentId, questionId);
+        return {
+          ...prev,
+          [questionId]: { ...existing, ...patch },
+        };
+      });
+      enqueue(questionId, patch, channel, 800, serverUpdatedAtRef.current[questionId] ?? null);
+    },
+    [candidateId, candidateAssessmentId, enqueue],
+  );
+
+  const currentQId = currentQ?.id ?? '';
+  const handleCodeChange = useCallback(
+    (code: string) => {
+      if (currentQId) updateAnswer(currentQId, { code }, 'main');
+    },
+    [currentQId, updateAnswer],
+  );
+  const handleLanguageChange = useCallback(
+    (code_language: CodeLanguage) => {
+      if (currentQId) updateAnswer(currentQId, { code_language }, 'main');
+    },
+    [currentQId, updateAnswer],
+  );
+  const handleRichTextChange = useCallback(
+    ({ json }: { json: Answer['rich_text_json'] }) => {
+      if (currentQId) updateAnswer(currentQId, { rich_text_json: json }, 'main');
+    },
+    [currentQId, updateAnswer],
+  );
+  const handleDiagramSave = useCallback(
+    (diagram_scene: Answer['diagram_scene']) => {
+      if (currentQId) updateAnswer(currentQId, { diagram_scene }, 'diagram');
+    },
+    [currentQId, updateAnswer],
+  );
 
   // Warn before closing/reloading the tab if any edits are unsaved, in flight, or errored.
   useEffect(() => {
@@ -311,8 +336,19 @@ export default function AssessmentPage() {
     }
   };
 
-  const answeredCount = questions.filter((q) => isAnswered(answers[q.id])).length;
-  const totalMarks = questions.reduce((n, q) => n + Number(q.max_score), 0);
+  const { answeredById, answeredCount, unansweredIds } = useMemo(() => {
+    const map: Record<string, boolean> = {};
+    const missing: string[] = [];
+    let count = 0;
+    for (const q of questions) {
+      const ok = isAnswered(answers[q.id]);
+      map[q.id] = ok;
+      if (ok) count += 1;
+      else missing.push(q.id);
+    }
+    return { answeredById: map, answeredCount: count, unansweredIds: missing };
+  }, [questions, answers]);
+  const totalMarks = useMemo(() => questions.reduce((n, q) => n + Number(q.max_score), 0), [questions]);
 
   const saveLabel =
     saveStatus === 'saving'
@@ -494,7 +530,7 @@ export default function AssessmentPage() {
 
             <nav className="mt-4 space-y-1">
               {questions.map((q) => {
-                const answered = isAnswered(answers[q.id]);
+                const answered = Boolean(answeredById[q.id]);
                 const selected = q.id === currentQ?.id;
                 return (
                   <button
@@ -609,14 +645,22 @@ export default function AssessmentPage() {
                   <>
                     <div>
                       <label className="mb-2 block text-sm font-medium text-slate-700">SQL or PySpark Solution</label>
-                      <CodeEditor
-                        key={`${currentQ.id}-code`}
-                        value={answers[currentQ.id]?.code ?? ''}
-                        language={(answers[currentQ.id]?.code_language ?? 'sql') as CodeLanguage}
-                        disabled={!canEdit}
-                        onChange={(code) => updateAnswer(currentQ.id, { code }, 'main')}
-                        onLanguageChange={(code_language) => updateAnswer(currentQ.id, { code_language }, 'main')}
-                      />
+                      <Suspense
+                        fallback={
+                          <div className="flex h-[358px] w-full items-center justify-center rounded-lg border border-slate-300 bg-surface">
+                            <Spinner label="Loading code editor…" />
+                          </div>
+                        }
+                      >
+                        <CodeEditor
+                          key={`${currentQ.id}-code`}
+                          value={answers[currentQ.id]?.code ?? ''}
+                          language={(answers[currentQ.id]?.code_language ?? 'sql') as CodeLanguage}
+                          disabled={!canEdit}
+                          onChange={handleCodeChange}
+                          onLanguageChange={handleLanguageChange}
+                        />
+                      </Suspense>
                     </div>
                     <div>
                       <label className="mb-2 block text-sm font-medium text-slate-700">
@@ -626,7 +670,7 @@ export default function AssessmentPage() {
                         key={`${currentQ.id}-notes`}
                         value={answers[currentQ.id]?.rich_text_json ?? null}
                         disabled={!canEdit}
-                        onChange={({ json }) => updateAnswer(currentQ.id, { rich_text_json: json }, 'main')}
+                        onChange={handleRichTextChange}
                       />
                     </div>
                   </>
@@ -652,9 +696,7 @@ export default function AssessmentPage() {
                           key={`${currentQ.id}-diagram`}
                           initialScene={answers[currentQ.id]?.diagram_scene ?? null}
                           disabled={!canEdit}
-                          onSaveDiagram={(diagram_scene) =>
-                            updateAnswer(currentQ.id, { diagram_scene }, 'diagram')
-                          }
+                          onSaveDiagram={handleDiagramSave}
                         />
                       </Suspense>
                     </div>
@@ -666,7 +708,7 @@ export default function AssessmentPage() {
                         key={`${currentQ.id}-desc`}
                         value={answers[currentQ.id]?.rich_text_json ?? null}
                         disabled={!canEdit}
-                        onChange={({ json }) => updateAnswer(currentQ.id, { rich_text_json: json }, 'main')}
+                        onChange={handleRichTextChange}
                       />
                     </div>
                   </>
@@ -679,7 +721,7 @@ export default function AssessmentPage() {
                       key={`${currentQ.id}-rt`}
                       value={answers[currentQ.id]?.rich_text_json ?? null}
                       disabled={!canEdit}
-                      onChange={({ json }) => updateAnswer(currentQ.id, { rich_text_json: json }, 'main')}
+                      onChange={handleRichTextChange}
                     />
                   </div>
                 )}
@@ -731,15 +773,9 @@ export default function AssessmentPage() {
           submitted, you will no longer be able to edit your answers unless an administrator reopens your assessment.
         </p>
 
-        {answeredCount < questions.length && (
+        {unansweredIds.length > 0 && (
           <div className="mt-3">
-            <Alert tone="amber">
-              Unanswered questions:{' '}
-              {questions
-                .filter((q) => !isAnswered(answers[q.id]))
-                .map((q) => q.id)
-                .join(', ')}
-            </Alert>
+            <Alert tone="amber">Unanswered questions: {unansweredIds.join(', ')}</Alert>
           </div>
         )}
 

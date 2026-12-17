@@ -48,6 +48,8 @@ interface QuantifierInfo {
   isUnbounded: boolean;
 }
 
+const BRACE_QUANT_RE = /\{(\d+)(?:,(\d*))?\}\??/y;
+
 function readQuantifier(pattern: string, start: number): QuantifierInfo | null {
   const ch = pattern[start];
   if (ch === '+' || ch === '*') {
@@ -59,7 +61,8 @@ function readQuantifier(pattern: string, start: number): QuantifierInfo | null {
     return { end, isVariable: true, isRepeating: false, isUnbounded: false };
   }
   if (ch === '{') {
-    const m = pattern.slice(start).match(/^\{(\d+)(?:,(\d*))?\}\??/);
+    BRACE_QUANT_RE.lastIndex = start;
+    const m = BRACE_QUANT_RE.exec(pattern);
     if (m) {
       const min = Number(m[1]);
       const hasComma = m[2] !== undefined;
@@ -89,10 +92,12 @@ function isMatchAllCharClass(content: string): boolean {
   );
 }
 
-export function checkRegexSafety(pattern: string): string | null {
-  if (!pattern || typeof pattern !== 'string') return 'Empty pattern';
-  if (pattern.length > 240) return 'Pattern exceeds 240 characters';
-  if (/[\x00-\x1f]/.test(pattern)) {
+const CONTROL_CHAR_RE = /[\x00-\x1f]/;
+const REGEX_CACHE_LIMIT = 1024;
+const regexCache = new Map<string, { error: string | null; regex: RegExp | null }>();
+
+function scanRegexSafetyUncached(pattern: string): string | null {
+  if (CONTROL_CHAR_RE.test(pattern)) {
     return 'Control characters are not allowed in rubric patterns (double-escape \\b / \\f in JSON)';
   }
 
@@ -264,12 +269,42 @@ export function checkRegexSafety(pattern: string): string | null {
     }
   }
 
-  try {
-    new RegExp(pattern, 'i');
-    return null;
-  } catch (e) {
-    return e instanceof Error ? e.message : 'Invalid regex';
+  return null;
+}
+
+function getCachedRegexEntry(pattern: string): { error: string | null; regex: RegExp | null } {
+  if (!pattern || typeof pattern !== 'string') return { error: 'Empty pattern', regex: null };
+  if (pattern.length > 240) return { error: 'Pattern exceeds 240 characters', regex: null };
+  const cached = regexCache.get(pattern);
+  if (cached) return cached;
+
+  const astError = scanRegexSafetyUncached(pattern);
+  let entry: { error: string | null; regex: RegExp | null };
+  if (astError) {
+    entry = { error: astError, regex: null };
+  } else {
+    try {
+      entry = { error: null, regex: new RegExp(pattern, 'i') };
+    } catch (e) {
+      entry = { error: e instanceof Error ? e.message : 'Invalid regex', regex: null };
+    }
   }
+
+  if (regexCache.size >= REGEX_CACHE_LIMIT) {
+    const oldest = regexCache.keys().next().value;
+    if (oldest !== undefined) regexCache.delete(oldest);
+  }
+  regexCache.set(pattern, entry);
+  return entry;
+}
+
+export function checkRegexSafety(pattern: string): string | null {
+  return getCachedRegexEntry(pattern).error;
+}
+
+/** Validates ReDoS safety and returns a cached case-insensitive `RegExp` (stateless under `.test()`). */
+export function compileSafeRegex(pattern: string): RegExp | null {
+  return getCachedRegexEntry(pattern).regex;
 }
 
 export function scorePlainTextAgainstRubric(
@@ -285,12 +320,8 @@ export function scorePlainTextAgainstRubric(
   for (const item of rubric) {
     const regexes: RegExp[] = [];
     for (const p of item.patterns ?? []) {
-      if (checkRegexSafety(p)) continue;
-      try {
-        regexes.push(new RegExp(p, 'i'));
-      } catch {
-        // invalid regex ignored during scoring
-      }
+      const rx = compileSafeRegex(p);
+      if (rx) regexes.push(rx);
     }
     const matched =
       regexes.length > 0 &&
@@ -467,6 +498,31 @@ export function validateGeneratedAssessment(payload: GeneratedAssessmentPayload)
   };
 }
 
+const VALID_RUBRIC_SOURCES = new Set<GeneratedRubricItem['source']>(['any', 'text', 'code', 'diagram']);
+
+/** Normalizes raw LLM rubric items, safely dropping null/non-object entries. */
+export function normalizeRubricItems(
+  rawRubric: unknown,
+  questionId: string,
+  options?: { preserveExistingId?: boolean },
+): GeneratedRubricItem[] {
+  if (!Array.isArray(rawRubric)) return [];
+  const preserveId = options?.preserveExistingId ?? false;
+  const prefix = questionId || 'Q';
+  return rawRubric
+    .filter((r): r is Partial<GeneratedRubricItem> => Boolean(r && typeof r === 'object' && !Array.isArray(r)))
+    .map((r, idx) => ({
+      id: preserveId && typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `${prefix}-${idx + 1}`,
+      label: String(r.label ?? '').trim(),
+      points: Number(r.points) || 0,
+      patterns: Array.isArray(r.patterns) ? r.patterns.map(String) : [],
+      match: r.match === 'all' ? 'all' : 'any',
+      source: VALID_RUBRIC_SOURCES.has(r.source as GeneratedRubricItem['source'])
+        ? (r.source as GeneratedRubricItem['source'])
+        : 'any',
+    }));
+}
+
 /** Ensures normalized rubric IDs, defaults, and safe dataset_spec bounds before saving or synthesizing. */
 export function normalizeGeneratedPayload(
   raw: GeneratedAssessmentPayload,
@@ -512,9 +568,6 @@ export function normalizeGeneratedPayload(
     sections: normalizedSections,
     questions: rawQuestions.map((q) => {
       const qId = String(q.id ?? '').trim().toUpperCase();
-      const rawRubric = Array.isArray(q.rubric)
-        ? q.rubric.filter((r) => Boolean(r && typeof r === 'object' && !Array.isArray(r)))
-        : [];
       return {
         id: qId,
         section: String(q.section ?? 'A').trim().toUpperCase(),
@@ -525,14 +578,7 @@ export function normalizeGeneratedPayload(
         max_score: Number(q.max_score) || 0,
         prompt_md: String(q.prompt_md ?? '').trim(),
         model_answer_md: String(q.model_answer_md ?? '').trim(),
-        rubric: rawRubric.map((r, idx) => ({
-          id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `${qId || 'Q'}-${idx + 1}`,
-          label: String(r.label ?? '').trim(),
-          points: Number(r.points) || 0,
-          patterns: Array.isArray(r.patterns) ? r.patterns.map(String) : [],
-          match: r.match === 'all' ? 'all' : 'any',
-          source: (['any', 'text', 'code', 'diagram'].includes(r.source) ? r.source : 'any') as GeneratedRubricItem['source'],
-        })),
+        rubric: normalizeRubricItems(q.rubric, qId, { preserveExistingId: true }),
       };
     }),
     dataset_spec: {

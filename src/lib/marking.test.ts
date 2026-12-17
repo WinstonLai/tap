@@ -9,6 +9,7 @@ import {
   scoreAnswer,
   sectionTotals,
 } from './marking';
+import { isSafeDiagramFileEntry } from './diagramScene';
 import type { Question, RubricItem } from './types';
 
 describe('marking', () => {
@@ -187,5 +188,36 @@ describe('marking', () => {
     for (let i = 0; i < invisibleColors.length; i++) {
       expect(extracted).not.toContain(`hidden_kw_${i}`);
     }
+  });
+
+  it('short-circuits isAnswered cleanly across code, diagram, and rich_text edge cases and revalidates mutated file entries', () => {
+    expect(isAnswered(null)).toBe(false);
+    expect(
+      isAnswered({
+        rich_text_json: { type: 'doc', content: [{ type: 'paragraph' }] },
+        code: `${' '.repeat(2000)}SELECT 1`,
+        diagram_scene: null,
+      }),
+    ).toBe(false);
+    expect(
+      isAnswered({
+        rich_text_json: null,
+        code: 'SELECT 1;',
+        diagram_scene: null,
+      }),
+    ).toBe(true);
+    expect(
+      isAnswered({
+        rich_text_json: null,
+        code: null,
+        diagram_scene: { elements: [{ id: 'rect1', type: 'rectangle', isDeleted: false }] },
+      }),
+    ).toBe(true);
+
+    const fileEntry: Record<string, unknown> = { dataURL: 'data:image/png;base64,iVBORw0KGgo=' };
+    expect(isSafeDiagramFileEntry(fileEntry)).toBe(true);
+    expect(isSafeDiagramFileEntry(fileEntry)).toBe(true);
+    fileEntry.dataURL = 'data:image/svg+xml;base64,PHN2Zz4=';
+    expect(isSafeDiagramFileEntry(fileEntry)).toBe(false);
   });
 });
