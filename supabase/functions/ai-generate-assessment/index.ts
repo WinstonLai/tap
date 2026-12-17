@@ -37,6 +37,7 @@ import {
   SYSTEM_PROMPT,
 } from '../_shared/ai/promptBuilder.ts';
 import {
+  normalizeDatabricksEdition,
   normalizeGeneratedPayload,
   normalizeRubricItems,
   validateGeneratedAssessment,
@@ -398,8 +399,8 @@ serveAdminJson('ai-generate-assessment', async ({ admin, userId, body, json }) =
           title: String(rawQ.title ?? qRow.title).trim(),
           answer_type: qRow.answer_type,
           max_score: Number(qRow.max_score),
-          prompt_md: String(rawQ.prompt_md ?? '').trim(),
-          model_answer_md: String(rawQ.model_answer_md ?? '').trim(),
+          prompt_md: normalizeDatabricksEdition(String(rawQ.prompt_md ?? '').trim()),
+          model_answer_md: normalizeDatabricksEdition(String(rawQ.model_answer_md ?? '').trim()),
           rubric: normalizeRubricItems(rawQ.rubric, qRow.id),
         };
 

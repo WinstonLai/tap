@@ -524,6 +524,10 @@ export function normalizeRubricItems(
 }
 
 /** Ensures normalized rubric IDs, defaults, and safe dataset_spec bounds before saving or synthesizing. */
+export function normalizeDatabricksEdition(text: string): string {
+  return text.replace(/\bDatabricks\s+Community\s+Edition\b/gi, 'Databricks Free Edition');
+}
+
 export function normalizeGeneratedPayload(
   raw: GeneratedAssessmentPayload,
   fallbackModules: Healthy365ModuleId[],
@@ -563,7 +567,7 @@ export function normalizeGeneratedPayload(
   return {
     assessment_info: {
       title: String(safeRaw.assessment_info?.title ?? 'Healthy 365 Data Engineering Assessment').trim(),
-      intro_md: String(safeRaw.assessment_info?.intro_md ?? '').trim(),
+      intro_md: normalizeDatabricksEdition(String(safeRaw.assessment_info?.intro_md ?? '').trim()),
     },
     sections: normalizedSections,
     questions: rawQuestions.map((q) => {
@@ -576,8 +580,8 @@ export function normalizeGeneratedPayload(
           ? q.answer_type
           : 'rich_text') as GeneratedQuestion['answer_type'],
         max_score: Number(q.max_score) || 0,
-        prompt_md: String(q.prompt_md ?? '').trim(),
-        model_answer_md: String(q.model_answer_md ?? '').trim(),
+        prompt_md: normalizeDatabricksEdition(String(q.prompt_md ?? '').trim()),
+        model_answer_md: normalizeDatabricksEdition(String(q.model_answer_md ?? '').trim()),
         rubric: normalizeRubricItems(q.rubric, qId, { preserveExistingId: true }),
       };
     }),

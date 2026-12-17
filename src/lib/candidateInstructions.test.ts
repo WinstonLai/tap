@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CODE_EDITOR_GUIDELINE, withCodeEditorGuideline } from './candidateInstructions';
+import { CODE_EDITOR_GUIDELINE, normalizeDatabricksEdition, withCodeEditorGuideline } from './candidateInstructions';
 
 describe('withCodeEditorGuideline', () => {
   it('appends a bullet under an existing Candidate Guidelines bullet list', () => {
@@ -62,6 +62,19 @@ describe('withCodeEditorGuideline', () => {
     const intro =
       '## Instructions\n\n- Test SQL/PySpark in Databricks Free Edition because the portal editor has no runtime.\n';
     expect(withCodeEditorGuideline(intro)).toBe(intro);
+  });
+
+  it('replaces legacy "Databricks Community Edition" with "Databricks Free Edition" without duplicating the guideline', () => {
+    const intro =
+      '*Note: The web portal code editor does not support runtime execution. Candidates are encouraged to set up a local environment or use Databricks Community Edition to test and verify their SQL and PySpark code prior to submission.*';
+    const result = withCodeEditorGuideline(intro);
+    expect(result).toBe(
+      '*Note: The web portal code editor does not support runtime execution. Candidates are encouraged to set up a local environment or use Databricks Free Edition to test and verify their SQL and PySpark code prior to submission.*',
+    );
+    expect(result).not.toContain('Databricks Community Edition');
+    expect(normalizeDatabricksEdition('Use **databricks community edition** here')).toBe(
+      'Use **Databricks Free Edition** here',
+    );
   });
 
   it('handles empty or whitespace-only intro_md gracefully', () => {
