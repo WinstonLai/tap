@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from './supabase';
+import { trackPendingTimerPause } from './timerSync';
 import type { Candidate } from './types';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -47,7 +48,7 @@ export function useActiveTimer({
       // Bank active time on SPA unmount (e.g. browser Back button) if a heartbeat session was active
       if (enabledRef.current && hasActiveHeartbeatRef.current && !isPausedRef.current) {
         isPausedRef.current = true;
-        Promise.resolve(supabase.rpc('pause_timer')).catch(() => undefined);
+        trackPendingTimerPause(Promise.resolve(supabase.rpc('pause_timer')));
       }
     };
   }, []);

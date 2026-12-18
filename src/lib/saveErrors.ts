@@ -1,3 +1,5 @@
+import { formatByteSize, LARGE_UPLOAD_WARN_BYTES } from './answerLimits';
+
 // Classifies Supabase save errors into permanent (retrying cannot fix) vs transient/retryable.
 export function isPermanentSaveError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -14,7 +16,20 @@ export function isPermanentSaveError(err: unknown): boolean {
   return false;
 }
 
-export function describeSaveError(err: unknown): string {
+export function isNetworkSaveError(err: unknown): boolean {
+  const msg =
+    typeof err === 'string'
+      ? err
+      : err && typeof err === 'object' && 'message' in err
+        ? String((err as { message: unknown }).message)
+        : String(err ?? '');
+  if (/failed to fetch|networkerror|load failed|fetch failed|err_internet_disconnected|econnreset|network request failed/i.test(msg)) {
+    return true;
+  }
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+export function describeSaveError(err: unknown, options?: { payloadBytes?: number }): string {
   const msg = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : String(err);
   if (/answers_total_size_limit/i.test(msg)) {
     return 'Your total saved answers exceed the 15 MB limit. Try removing large pasted images from diagrams.';
@@ -24,6 +39,15 @@ export function describeSaveError(err: unknown): string {
   }
   if (/row-level security|ACCESS_EXPIRED|42501/i.test(msg)) {
     return 'Saving is blocked because your access window has ended, the assessment is unavailable, or it has already been submitted.';
+  }
+  if (isNetworkSaveError(err)) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return 'You appear to be offline. Your edits are backed up in this browser and will auto-save when your connection returns.';
+    }
+    if (options?.payloadBytes && options.payloadBytes > LARGE_UPLOAD_WARN_BYTES) {
+      return `Could not upload this large answer (${formatByteSize(options.payloadBytes)}) — retrying automatically. If this keeps failing, try removing pasted images.`;
+    }
+    return 'Connection interrupted while saving. Your edits are backed up locally and will retry automatically.';
   }
   return msg || 'Could not save your changes.';
 }
@@ -47,6 +71,9 @@ export function describeCandidateRpcError(err: unknown): string {
   }
   if (/Not a candidate account/i.test(msg)) {
     return 'This account is not registered as an active candidate.';
+  }
+  if (isNetworkSaveError(err)) {
+    return 'Could not reach the server. Please check your internet connection and try again.';
   }
   return msg || 'Could not complete your request. Please try again.';
 }

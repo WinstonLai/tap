@@ -4,7 +4,7 @@ import type { Answer } from './types';
 export interface LocalPendingEntry<T> {
   patch: T;
   editedAt: number; // epoch ms
-  channel?: 'main' | 'diagram';
+  channel?: 'main' | 'code' | 'rich_text' | 'diagram';
   questionId?: string;
   /** Server updated_at observed when the edit was created (clock-skew-safe recovery). */
   baseServerUpdatedAt?: string | null;

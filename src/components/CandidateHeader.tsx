@@ -6,9 +6,11 @@ import { Button } from './ui';
 export default function CandidateHeader({
   subtitle,
   right,
+  banner,
 }: {
   subtitle?: string;
   right?: ReactNode;
+  banner?: ReactNode;
 }) {
   const theme = useTheme();
 
@@ -40,6 +42,11 @@ export default function CandidateHeader({
           {right}
         </div>
       </div>
+      {banner && (
+        <div className="border-t border-slate-200 bg-surface/95">
+          <div className="mx-auto max-w-7xl space-y-2 px-4 py-2">{banner}</div>
+        </div>
+      )}
     </header>
   );
 }

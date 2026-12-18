@@ -19,6 +19,18 @@ describe('CandidateHeader & AssessmentPage title display', () => {
     expect(html).not.toContain('truncate');
   });
 
+  it('renders an optional sticky banner slot inside the header so save errors remain visible while scrolled', () => {
+    const html = renderToStaticMarkup(
+      createElement(CandidateHeader, {
+        subtitle: '2026-Q3 Data Engineering Interns',
+        banner: createElement('div', { role: 'alert' }, 'Code exceeds the 200 KB maximum allowed size.'),
+      }),
+    );
+
+    expect(html).toContain('sticky top-0');
+    expect(html).toContain('Code exceeds the 200 KB maximum allowed size.');
+  });
+
   it('displays the full assessment title in a dedicated full-width bar on AssessmentPage instead of cramming it into the header subtitle', () => {
     const src = readFileSync(resolve('src/pages/candidate/AssessmentPage.tsx'), 'utf8');
     expect(src).toContain('subtitle={assessment?.cycle_name}');

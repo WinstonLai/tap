@@ -5,6 +5,7 @@ import '@excalidraw/excalidraw/index.css';
 import type { DiagramScene } from '../lib/types';
 import { configureExcalidrawAssets, useExcalidrawMount } from '../lib/excalidrawAssets';
 import { sanitizeDiagramScene } from '../lib/diagramScene';
+import { formatByteSize, MAX_DIAGRAM_SCENE_BYTES, measureDiagramBytes } from '../lib/answerLimits';
 import { registerDiagramFlusher } from '../lib/diagramFlush';
 import { useTheme } from '../lib/theme';
 import {
@@ -32,6 +33,8 @@ configureExcalidrawAssets();
 export interface DiagramEditorProps {
   initialScene: DiagramScene | null;
   disabled?: boolean;
+  saveError?: string | null;
+  isPermanentError?: boolean;
   onSaveDiagram: (scene: DiagramScene) => void;
 }
 
@@ -92,12 +95,27 @@ function fingerprintRawOnChange(
   return `${elParts.join('|')}#${filePart}#${bg}`;
 }
 
+function hasPendingImageElements(
+  elements: readonly Record<string, unknown>[],
+  files?: Record<string, unknown>,
+): boolean {
+  for (const raw of elements) {
+    if (!raw || typeof raw !== 'object' || raw.isDeleted) continue;
+    if (raw.type !== 'image') continue;
+    if (raw.status === 'pending') return true;
+    if (typeof raw.fileId === 'string' && raw.fileId && (!files || !Object.prototype.hasOwnProperty.call(files, raw.fileId))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Excalidraw canvas wrapper with ERD / Star Schema table builder and Crow's Foot notation helpers.
  * IMPORTANT: Excalidraw's unmount swaps in an empty scene before parent cleanup runs, so we NEVER read
  * from the imperative API on unmount. Instead, we always persist from the latest `onChange` snapshot.
  */
-function DiagramEditor({ initialScene, disabled, onSaveDiagram }: DiagramEditorProps) {
+function DiagramEditor({ initialScene, disabled, saveError, isPermanentError, onSaveDiagram }: DiagramEditorProps) {
   const { apiRef, canvasReady, handleExcalidrawAPI } = useExcalidrawMount();
   const latestSceneRef = useRef<DiagramScene | null>(initialScene);
   const dirtyRef = useRef(false);
@@ -106,6 +124,10 @@ function DiagramEditor({ initialScene, disabled, onSaveDiagram }: DiagramEditorP
   onSaveRef.current = onSaveDiagram;
 
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [sceneBytes, setSceneBytes] = useState<number>(() => measureDiagramBytes(initialScene));
+  const [hasEmbeddedFiles, setHasEmbeddedFiles] = useState<boolean>(() =>
+    Boolean(initialScene?.files && Object.keys(initialScene.files).length > 0),
+  );
 
   // ERD helper UI state
   const [activeCardinality, setActiveCardinality] = useState<CrowFootCardinality | null>(null);
@@ -157,13 +179,13 @@ function DiagramEditor({ initialScene, disabled, onSaveDiagram }: DiagramEditorP
     initialScene ? fingerprintRawOnChange(initialScene.elements, initialScene.appState, initialScene.files) : '',
   );
 
-  const scheduleCommit = () => {
+  const scheduleCommit = (delayMs = 1200) => {
     dirtyRef.current = true;
     if (timerRef.current) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
       void commitLatest();
-    }, 1200);
+    }, delayMs);
   };
 
   const commitLatest = () => {
@@ -393,6 +415,18 @@ function DiagramEditor({ initialScene, disabled, onSaveDiagram }: DiagramEditorP
   }, [activeCardinality, isFullscreen, linkModalOpen, tableModalOpen]);
 
   const activePreset = activeCardinality ? CROWFOOT_PRESETS.find((p) => p.id === activeCardinality) : null;
+  const isOverSizeLimit = sceneBytes > MAX_DIAGRAM_SCENE_BYTES;
+  const showSizeChip = hasEmbeddedFiles || sceneBytes >= 1_000_000;
+  const sizeChipTone = isOverSizeLimit
+    ? 'border-rose-300 bg-rose-50 text-rose-800 dark:text-rose-300'
+    : sceneBytes >= 10_000_000
+      ? 'border-amber-300 bg-amber-50 text-amber-800 dark:text-amber-300'
+      : 'border-slate-200 bg-slate-50 text-slate-600';
+  const inlineDiagramAlert = isOverSizeLimit
+    ? `Diagram is ${formatByteSize(sceneBytes)} (limit: ${formatByteSize(MAX_DIAGRAM_SCENE_BYTES)}). Remove pasted images to save and enable submission.`
+    : isPermanentError && saveError
+      ? saveError
+      : null;
 
   const fullscreenButton = (
     <Button
@@ -477,9 +511,26 @@ function DiagramEditor({ initialScene, disabled, onSaveDiagram }: DiagramEditorP
                 + Link Tables{canvasTables.length >= 2 ? ` (${canvasTables.length})` : ''}
               </Button>
               <span className="hidden h-5 w-px bg-slate-200 sm:inline-block" aria-hidden="true" />
+              {showSizeChip && (
+                <span
+                  className={`inline-flex h-8 items-center whitespace-nowrap rounded-md border px-2 font-mono text-xs font-medium ${sizeChipTone}`}
+                  title="Serialized Excalidraw scene size (including embedded images) against the 15 MB limit"
+                >
+                  {formatByteSize(sceneBytes)} / {formatByteSize(MAX_DIAGRAM_SCENE_BYTES)}
+                </span>
+              )}
               {fullscreenButton}
             </div>
           </div>
+
+          {inlineDiagramAlert && (
+            <div
+              role="alert"
+              className="mt-2 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-rose-800 dark:text-rose-300"
+            >
+              {inlineDiagramAlert}
+            </div>
+          )}
 
           {activePreset && (
             <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-900 dark:text-emerald-300">
@@ -549,7 +600,18 @@ function DiagramEditor({ initialScene, disabled, onSaveDiagram }: DiagramEditorP
               if (fp === lastCommittedFingerprintRef.current) return;
               lastCommittedFingerprintRef.current = fp;
               latestSceneRef.current = nextScene;
-              scheduleCommit();
+              const nextBytes = measureDiagramBytes(nextScene);
+              const nextHasFiles = Boolean(nextScene.files && Object.keys(nextScene.files).length > 0);
+              setSceneBytes(nextBytes);
+              setHasEmbeddedFiles(nextHasFiles);
+              const imagesPending = hasPendingImageElements(rawElements, rawFiles);
+              const delayMs =
+                nextBytes > MAX_DIAGRAM_SCENE_BYTES
+                  ? 300
+                  : imagesPending
+                    ? 2000
+                    : 1200;
+              scheduleCommit(delayMs);
             }}
           />
         </div>
