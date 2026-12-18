@@ -43,11 +43,31 @@ describe('RichTextEditor table management controls', () => {
       expect(container.querySelectorAll('tr')).toHaveLength(3);
       expect(container.querySelectorAll('tr')[0].children).toHaveLength(3);
       expect(findButton(container, '+ Table')?.disabled).toBe(true);
+      expect(findButton(container, '+ Row above')).toBeTruthy();
       expect(findButton(container, '+ Row')).toBeTruthy();
       expect(findButton(container, '− Row')).toBeTruthy();
       expect(findButton(container, '+ Col')).toBeTruthy();
       expect(findButton(container, '− Col')).toBeTruthy();
+      expect(findButton(container, 'Header row')).toBeTruthy();
       expect(findButton(container, 'Delete table')).toBeTruthy();
+
+      // Deleting the header row leaves only <td> cells; + Row above + Header row restores <th> header row (TC-4.2)
+      expect(container.querySelectorAll('th')).toHaveLength(3);
+      act(() => {
+        findButton(container, '− Row')!.click();
+      });
+      expect(container.querySelectorAll('tr')).toHaveLength(2);
+      expect(container.querySelectorAll('th')).toHaveLength(0);
+
+      act(() => {
+        findButton(container, '+ Row above')!.click();
+      });
+      expect(container.querySelectorAll('tr')).toHaveLength(3);
+
+      act(() => {
+        findButton(container, 'Header row')!.click();
+      });
+      expect(container.querySelectorAll('th')).toHaveLength(3);
 
       // Add a row -> 4 rows
       act(() => {

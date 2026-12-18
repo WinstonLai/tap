@@ -14,6 +14,7 @@ vi.mock('./supabase', () => ({
 }));
 
 import { useActiveTimer, type AccessErrorCode } from './useActiveTimer';
+import { waitForPendingTimerPause } from './timerSync';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -206,11 +207,15 @@ describe('useActiveTimer', () => {
     }
   });
 
-  it('banks active time via pause_timer when unmounting an active session', async () => {
-    rpcMock.mockImplementation(async (fn: string) => {
-      if (fn === 'heartbeat') return { data: { active_seconds: 40 }, error: null };
-      if (fn === 'pause_timer') return { data: { active_seconds: 45 }, error: null };
-      return { data: null, error: null };
+  it('banks active time via pause_timer when unmounting an active session and exposes completion to waitForPendingTimerPause', async () => {
+    let resolvePause!: (v: { data: { active_seconds: number }; error: null }) => void;
+    const pausePromise = new Promise<{ data: { active_seconds: number }; error: null }>((r) => {
+      resolvePause = r;
+    });
+    rpcMock.mockImplementation((fn: string) => {
+      if (fn === 'heartbeat') return Promise.resolve({ data: { active_seconds: 40 }, error: null });
+      if (fn === 'pause_timer') return pausePromise;
+      return Promise.resolve({ data: null, error: null });
     });
 
     const h = mountTimer({ initialSeconds: 40 });
@@ -221,6 +226,17 @@ describe('useActiveTimer', () => {
 
     h.unmount();
     expect(rpcMock).toHaveBeenCalledWith('pause_timer');
+
+    let waited = false;
+    const waitPromise = waitForPendingTimerPause().then(() => {
+      waited = true;
+    });
+    await Promise.resolve();
+    expect(waited).toBe(false);
+
+    resolvePause({ data: { active_seconds: 45 }, error: null });
+    await waitPromise;
+    expect(waited).toBe(true);
   });
 
   it('swallows network rejections in pause() and resumes cleanly on hide->show during in-flight heartbeat', async () => {

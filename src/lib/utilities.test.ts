@@ -43,6 +43,16 @@ describe('core portal utilities', () => {
     expect(describeCandidateRpcError({ message: 'ASSESSMENT_UNAVAILABLE' })).toContain('currently unavailable');
     expect(describeCandidateRpcError({ message: 'ACCESS_NOT_STARTED' })).toContain('has not opened yet');
     expect(describeCandidateRpcError({ message: 'Not a candidate account' })).toContain('not registered');
+
+    // Network/offline fetch errors translate to user-friendly messages (no raw TypeError jargon)
+    const netMsg = describeSaveError(new TypeError('Failed to fetch'));
+    expect(netMsg).not.toContain('TypeError');
+    expect(netMsg).not.toContain('Failed to fetch');
+    expect(netMsg.toLowerCase()).toContain('retry');
+    const largeNetMsg = describeSaveError(new TypeError('Failed to fetch'), { payloadBytes: 9_000_000 });
+    expect(largeNetMsg).toContain('9.0 MB');
+    expect(largeNetMsg).toContain('pasted images');
+    expect(describeCandidateRpcError(new TypeError('Failed to fetch'))).toContain('internet connection');
   });
 
   it('builds strict production CSP scoped to configured Supabase origin and fails fast on missing/invalid URLs', () => {

@@ -1,26 +1,45 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './supabase';
 import type { Answer, AnswerPatch } from './types';
 import { safeStorage } from './safeStorage';
+import { measurePatchBytes, validatePatchLimits } from './answerLimits';
 import { describeSaveError, isPermanentSaveError } from './saveErrors';
 import { createEmptyAnswer, shouldApplyRecovered, type LocalPendingEntry } from './recovery';
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'permanent_error';
 
-type Channel = 'main' | 'diagram';
+export type AutosaveChannel = 'main' | 'code' | 'rich_text' | 'diagram';
+
+const ALL_CHANNELS: readonly AutosaveChannel[] = ['main', 'code', 'rich_text', 'diagram'];
+
+function isAutosaveChannel(value: unknown): value is AutosaveChannel {
+  return value === 'main' || value === 'code' || value === 'rich_text' || value === 'diagram';
+}
 
 interface PendingItem {
   questionId: string;
-  channel: Channel;
+  channel: AutosaveChannel;
   patch: AnswerPatch;
   editedAt: number;
   baseServerUpdatedAt?: string | null;
+}
+
+export interface PermanentErrorEntry {
+  queueKey: string;
+  questionId: string;
+  channel: AutosaveChannel;
+  message: string;
 }
 
 export interface FlushResult {
   ok: boolean;
   hasPermanentError: boolean;
   failedKeys: string[];
+}
+
+export interface AutosaveSizeContext {
+  getAnswers: () => Record<string, Answer>;
+  getServerRowBytes?: (questionId: string) => number | undefined;
 }
 
 const RETRY_BASE_MS = 3_000;
@@ -42,26 +61,38 @@ export function useAutosave(
   candidateId: string | undefined,
   assessmentId: string | undefined,
   canEdit: boolean,
-  onServerSaved?: (questionId: string, updatedAt: string) => void,
+  onServerSaved?: (questionId: string, updatedAt: string, savedPatch: AnswerPatch) => void,
+  sizeContext?: AutosaveSizeContext,
 ) {
   const [status, setStatus] = useState<SaveStatus>('idle');
   const [transientErrorText, setTransientErrorText] = useState<string | null>(null);
   const [permanentErrors, setPermanentErrors] = useState<Record<string, string>>({});
+  const [localBackupWarning, setLocalBackupWarning] = useState(false);
   const permanentErrorsRef = useRef<Record<string, string>>({});
   const permanentFailedItemsRef = useRef<Map<string, PendingItem>>(new Map());
+  const storageQuotaFailedKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
   const canEditRef = useRef(canEdit);
   canEditRef.current = canEdit;
   const onServerSavedRef = useRef(onServerSaved);
   onServerSavedRef.current = onServerSaved;
+  const sizeContextRef = useRef(sizeContext);
+  sizeContextRef.current = sizeContext;
 
-  // Separate queues for 'main' (text/code) and 'diagram' so an oversized diagram never blocks text saves
+  // Separate queues per channel ('code', 'rich_text', 'diagram', plus legacy 'main') so an oversized
+  // diagram or code block never blocks sibling fields on the same question from saving.
   const pendingRef = useRef<Map<string, PendingItem>>(new Map());
   const timersRef = useRef<Map<string, number>>(new Map());
   const retryTimersRef = useRef<Map<string, number>>(new Map());
   const retryAttemptsRef = useRef<Map<string, number>>(new Map());
   // Serialize in-flight requests per queueKey so older requests cannot overwrite newer DB writes
   const inFlightByKeyRef = useRef<Map<string, { item: PendingItem; promise: Promise<boolean> }>>(new Map());
+
+  const syncQuotaWarning = useCallback(() => {
+    if (mountedRef.current) {
+      setLocalBackupWarning(storageQuotaFailedKeysRef.current.size > 0);
+    }
+  }, []);
 
   /** Persists a single `${questionId}:${channel}` entry to its own localStorage key so one oversized diagram
    *  cannot cause QuotaExceededError across other questions or wipe another tab's entries. */
@@ -79,6 +110,8 @@ export function useAutosave(
 
       if (sources.length === 0) {
         safeStorage.removeItem(key);
+        storageQuotaFailedKeysRef.current.delete(queueKey);
+        syncQuotaWarning();
         return;
       }
 
@@ -98,35 +131,43 @@ export function useAutosave(
         editedAt: mergedEditedAt,
         baseServerUpdatedAt: mergedBase,
       };
-      safeStorage.setItem(key, JSON.stringify(payload));
+      const ok = safeStorage.setItem(key, JSON.stringify(payload));
+      if (ok) {
+        storageQuotaFailedKeysRef.current.delete(queueKey);
+      } else {
+        storageQuotaFailedKeysRef.current.add(queueKey);
+      }
+      syncQuotaWarning();
     },
-    [candidateId, assessmentId],
+    [candidateId, assessmentId, syncQuotaWarning],
   );
 
-  /** When one channel (e.g. `Q1:main`) saves and advances `answers.updated_at`, advance the sibling channel's
-   *  `baseServerUpdatedAt` if it still has unsynced local edits so reload recovery never discards them. */
+  /** When one channel (e.g. `Q1:rich_text`) saves and advances `answers.updated_at`, advance sibling channels'
+   *  `baseServerUpdatedAt` if they still have unsynced local edits so reload recovery never discards them. */
   const advanceSiblingBaseTimestamp = useCallback(
-    (questionId: string, savedChannel: Channel, updatedAt: string) => {
-      const siblingChannel: Channel = savedChannel === 'main' ? 'diagram' : 'main';
-      const siblingKey = `${questionId}:${siblingChannel}`;
-      let touched = false;
-      const perm = permanentFailedItemsRef.current.get(siblingKey);
-      if (perm) {
-        perm.baseServerUpdatedAt = updatedAt;
-        touched = true;
-      }
-      const flight = inFlightByKeyRef.current.get(siblingKey);
-      if (flight) {
-        flight.item.baseServerUpdatedAt = updatedAt;
-        touched = true;
-      }
-      const pend = pendingRef.current.get(siblingKey);
-      if (pend) {
-        pend.baseServerUpdatedAt = updatedAt;
-        touched = true;
-      }
-      if (touched) {
-        persistEntry(siblingKey);
+    (questionId: string, savedChannel: AutosaveChannel, updatedAt: string) => {
+      for (const siblingChannel of ALL_CHANNELS) {
+        if (siblingChannel === savedChannel) continue;
+        const siblingKey = `${questionId}:${siblingChannel}`;
+        let touched = false;
+        const perm = permanentFailedItemsRef.current.get(siblingKey);
+        if (perm) {
+          perm.baseServerUpdatedAt = updatedAt;
+          touched = true;
+        }
+        const flight = inFlightByKeyRef.current.get(siblingKey);
+        if (flight) {
+          flight.item.baseServerUpdatedAt = updatedAt;
+          touched = true;
+        }
+        const pend = pendingRef.current.get(siblingKey);
+        if (pend) {
+          pend.baseServerUpdatedAt = updatedAt;
+          touched = true;
+        }
+        if (touched) {
+          persistEntry(siblingKey);
+        }
       }
     },
     [persistEntry],
@@ -209,6 +250,26 @@ export function useAutosave(
         return !(queueKey in permanentErrorsRef.current);
       }
       pendingRef.current.delete(queueKey);
+
+      // Client-side pre-flight size validation matching 002_hardening_triggers.sql so oversized
+      // answers fail immediately without doomed uploads or gateway-timeout oscillation.
+      const ctx = sizeContextRef.current;
+      const sizeErr = validatePatchLimits(
+        item.questionId,
+        item.patch,
+        ctx?.getAnswers(),
+        ctx?.getServerRowBytes?.(item.questionId),
+      );
+      if (sizeErr) {
+        retryAttemptsRef.current.delete(queueKey);
+        permanentFailedItemsRef.current.set(queueKey, item);
+        setPermanentError(queueKey, sizeErr);
+        persistEntry(queueKey);
+        syncIdleStatus();
+        return false;
+      }
+
+      const payloadBytes = measurePatchBytes(item.patch);
       if (mountedRef.current) setStatus('saving');
 
       const promise = (async (): Promise<boolean> => {
@@ -250,7 +311,7 @@ export function useAutosave(
             // oversized diagram), do NOT latch a permanent error that would block flushing the newer edit.
             const newerPending = pendingRef.current.get(queueKey);
             if (!newerPending || newerPending.editedAt <= item.editedAt) {
-              const msg = describeSaveError(error);
+              const msg = describeSaveError(error, { payloadBytes });
               retryAttemptsRef.current.delete(queueKey);
               permanentFailedItemsRef.current.set(queueKey, item);
               setPermanentError(queueKey, msg);
@@ -267,7 +328,7 @@ export function useAutosave(
             const attempt = (retryAttemptsRef.current.get(queueKey) ?? 0) + 1;
             retryAttemptsRef.current.set(queueKey, attempt);
             if (mountedRef.current) {
-              setTransientErrorText(describeSaveError(error));
+              setTransientErrorText(describeSaveError(error, { payloadBytes }));
               setStatus('error');
             }
 
@@ -291,7 +352,7 @@ export function useAutosave(
         permanentFailedItemsRef.current.delete(queueKey);
         setPermanentError(queueKey, null);
         if (savedUpdatedAt) {
-          onServerSavedRef.current?.(item.questionId, savedUpdatedAt);
+          onServerSavedRef.current?.(item.questionId, savedUpdatedAt, item.patch);
           advanceSiblingBaseTimestamp(item.questionId, item.channel, savedUpdatedAt);
         }
         return true;
@@ -329,18 +390,24 @@ export function useAutosave(
     (
       questionId: string,
       patch: AnswerPatch,
-      channel: Channel = 'main',
+      channel: AutosaveChannel = 'main',
       debounceMs = 800,
       baseServerUpdatedAt?: string | null,
     ) => {
       const queueKey = `${questionId}:${channel}`;
       const existing = pendingRef.current.get(queueKey);
+      // Preserve any previously permanently-failed fields on the same channel (e.g. oversized `code`
+      // when toggling `code_language`) so sibling field updates can never silently discard unsaved edits.
+      const prevFailed = permanentFailedItemsRef.current.get(queueKey);
       const nextEntry: PendingItem = {
         questionId,
         channel,
-        patch: { ...(existing?.patch ?? {}), ...patch },
+        patch: { ...(prevFailed?.patch ?? {}), ...(existing?.patch ?? {}), ...patch },
         editedAt: Date.now(),
-        baseServerUpdatedAt: baseServerUpdatedAt !== undefined ? baseServerUpdatedAt : existing?.baseServerUpdatedAt,
+        baseServerUpdatedAt:
+          baseServerUpdatedAt !== undefined
+            ? baseServerUpdatedAt
+            : (existing?.baseServerUpdatedAt ?? prevFailed?.baseServerUpdatedAt),
       };
       pendingRef.current.set(queueKey, nextEntry);
 
@@ -447,15 +514,14 @@ export function useAutosave(
       let recoveredCount = 0;
       for (const { storageKey: sk, rawKey, entry } of entries) {
         const colonIdx = rawKey.lastIndexOf(':');
-        const keyHasChannel =
-          colonIdx > 0 && (rawKey.slice(colonIdx + 1) === 'main' || rawKey.slice(colonIdx + 1) === 'diagram');
+        const suffix = colonIdx > 0 ? rawKey.slice(colonIdx + 1) : '';
+        const keyHasChannel = isAutosaveChannel(suffix);
         const qid = entry.questionId ?? (keyHasChannel ? rawKey.slice(0, colonIdx) : rawKey);
-        const channel: Channel =
-          entry.channel === 'diagram' || entry.channel === 'main'
-            ? entry.channel
-            : keyHasChannel
-              ? (rawKey.slice(colonIdx + 1) as Channel)
-              : 'main';
+        const channel: AutosaveChannel = isAutosaveChannel(entry.channel)
+          ? entry.channel
+          : keyHasChannel
+            ? suffix
+            : 'main';
         const srv = serverAnswers[qid];
         if (shouldApplyRecovered(entry.editedAt, srv?.updated_at, entry.baseServerUpdatedAt)) {
           recoveredCount += 1;
@@ -502,8 +568,18 @@ export function useAutosave(
     };
   }, []);
 
-  const hasPermanentError = Object.keys(permanentErrors).length > 0;
-  const errorText = Object.values(permanentErrors)[0] ?? transientErrorText;
+  const permanentErrorEntries = useMemo<PermanentErrorEntry[]>(() => {
+    return Object.entries(permanentErrors).map(([queueKey, message]) => {
+      const colonIdx = queueKey.lastIndexOf(':');
+      const suffix = colonIdx > 0 ? queueKey.slice(colonIdx + 1) : '';
+      const channel: AutosaveChannel = isAutosaveChannel(suffix) ? suffix : 'main';
+      const questionId = colonIdx > 0 ? queueKey.slice(0, colonIdx) : queueKey;
+      return { queueKey, questionId, channel, message };
+    });
+  }, [permanentErrors]);
+
+  const hasPermanentError = permanentErrorEntries.length > 0;
+  const errorText = permanentErrorEntries[0]?.message ?? transientErrorText;
   const hasUnsavedChanges = useCallback(
     () =>
       pendingRef.current.size > 0 ||
@@ -517,6 +593,8 @@ export function useAutosave(
     errorText,
     hasPermanentError,
     permanentErrors,
+    permanentErrorEntries,
+    localBackupWarning,
     hasUnsavedChanges,
     enqueue,
     flushAll,

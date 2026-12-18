@@ -8,7 +8,7 @@ import { describeCandidateRpcError } from '../../lib/saveErrors';
 import { isAnswered } from '../../lib/marking';
 import { createEmptyAnswer } from '../../lib/recovery';
 import { useActiveTimer } from '../../lib/useActiveTimer';
-import { useAutosave } from '../../lib/useAutosave';
+import { useAutosave, type AutosaveChannel } from '../../lib/useAutosave';
 import { flushAllDiagrams, hasDirtyDiagrams } from '../../lib/diagramFlush';
 import CandidateHeader from '../../components/CandidateHeader';
 import RichTextEditor from '../../components/RichTextEditor';
@@ -53,10 +53,13 @@ export default function AssessmentPage() {
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [savingExit, setSavingExit] = useState(false);
+  const [otherTabOpen, setOtherTabOpen] = useState(false);
+  const [remoteConflictDetected, setRemoteConflictDetected] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const switchingRef = useRef(false);
   const expiryRefreshedRef = useRef(false);
   const serverUpdatedAtRef = useRef<Record<string, string | null>>({});
+  const serverAnswersRef = useRef<Record<string, Answer>>({});
 
   const expiresAtMs = candidate ? Date.parse(candidate.access_expires_at) : Number.NaN;
   const remainingMs = Number.isFinite(expiresAtMs) ? expiresAtMs - nowMs : null;
@@ -91,19 +94,32 @@ export default function AssessmentPage() {
     return () => window.clearInterval(id);
   }, [expiresAtMs, remainingMs !== null && remainingMs <= 60 * 60 * 1000, refreshCandidate]);
 
-  const handleServerSaved = useCallback((questionId: string, updatedAt: string) => {
+  const handleServerSaved = useCallback((questionId: string, updatedAt: string, savedPatch: AnswerPatch) => {
     serverUpdatedAtRef.current[questionId] = updatedAt;
-  }, []);
+    const prev =
+      serverAnswersRef.current[questionId] ??
+      createEmptyAnswer(candidate?.id ?? '', candidate?.assessment_id ?? '', questionId, updatedAt);
+    serverAnswersRef.current[questionId] = { ...prev, ...savedPatch, updated_at: updatedAt };
+  }, [candidate?.id, candidate?.assessment_id]);
+
+  const sizeContext = useMemo(
+    () => ({
+      getAnswers: () => serverAnswersRef.current,
+    }),
+    [],
+  );
 
   const {
     status: saveStatus,
     errorText: saveError,
     hasPermanentError,
+    permanentErrorEntries,
+    localBackupWarning,
     hasUnsavedChanges,
     enqueue,
     flushAll,
     recoverLocalEdits,
-  } = useAutosave(candidate?.id, candidate?.assessment_id, canEdit, handleServerSaved);
+  } = useAutosave(candidate?.id, candidate?.assessment_id, canEdit, handleServerSaved, sizeContext);
 
   const { activeSeconds, isPaused, pause } = useActiveTimer({
     enabled: canEdit && !loading,
@@ -145,6 +161,8 @@ export default function AssessmentPage() {
           updatedAtMap[row.question_id] = row.updated_at ?? null;
         }
         serverUpdatedAtRef.current = updatedAtMap;
+        serverAnswersRef.current = { ...serverMap };
+        setRemoteConflictDetected(false);
         // Only recover & enqueue local edits when the variation is actually open to avoid doomed RLS writes
         const { merged, recoveredCount: rec } = unavailable
           ? { merged: serverMap, recoveredCount: 0 }
@@ -184,7 +202,7 @@ export default function AssessmentPage() {
   const candidateAssessmentId = candidate?.assessment_id;
 
   const updateAnswer = useCallback(
-    (questionId: string, patch: AnswerPatch, channel: 'main' | 'diagram' = 'main') => {
+    (questionId: string, patch: AnswerPatch, channel: AutosaveChannel = 'rich_text') => {
       if (!candidateId || !candidateAssessmentId) return;
       setAnswers((prev) => {
         const existing: Answer =
@@ -202,19 +220,19 @@ export default function AssessmentPage() {
   const currentQId = currentQ?.id ?? '';
   const handleCodeChange = useCallback(
     (code: string) => {
-      if (currentQId) updateAnswer(currentQId, { code }, 'main');
+      if (currentQId) updateAnswer(currentQId, { code }, 'code');
     },
     [currentQId, updateAnswer],
   );
   const handleLanguageChange = useCallback(
     (code_language: CodeLanguage) => {
-      if (currentQId) updateAnswer(currentQId, { code_language }, 'main');
+      if (currentQId) updateAnswer(currentQId, { code_language }, 'code');
     },
     [currentQId, updateAnswer],
   );
   const handleRichTextChange = useCallback(
     ({ json }: { json: Answer['rich_text_json'] }) => {
-      if (currentQId) updateAnswer(currentQId, { rich_text_json: json }, 'main');
+      if (currentQId) updateAnswer(currentQId, { rich_text_json: json }, 'rich_text');
     },
     [currentQId, updateAnswer],
   );
@@ -224,6 +242,80 @@ export default function AssessmentPage() {
     },
     [currentQId, updateAnswer],
   );
+
+  // Detect duplicate browser tabs open for the same candidate assessment via BroadcastChannel.
+  useEffect(() => {
+    if (!canEdit || !candidateId || !candidateAssessmentId) return;
+    if (typeof BroadcastChannel === 'undefined') return;
+    const tabId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const channel = new BroadcastChannel(`h365_active_${candidateId}_${candidateAssessmentId}`);
+    const onMessage = (ev: MessageEvent) => {
+      const data = ev.data as { type?: string; tabId?: string } | null;
+      if (!data || data.tabId === tabId) return;
+      if (data.type === 'ping') {
+        setOtherTabOpen(true);
+        channel.postMessage({ type: 'pong', tabId });
+      } else if (data.type === 'pong') {
+        setOtherTabOpen(true);
+      } else if (data.type === 'bye') {
+        setOtherTabOpen(false);
+        channel.postMessage({ type: 'ping', tabId });
+      }
+    };
+    channel.addEventListener('message', onMessage);
+    channel.postMessage({ type: 'ping', tabId });
+    return () => {
+      try {
+        channel.postMessage({ type: 'bye', tabId });
+      } catch {
+        // channel may already be closed
+      }
+      channel.removeEventListener('message', onMessage);
+      channel.close();
+    };
+  }, [canEdit, candidateId, candidateAssessmentId]);
+
+  // Lightweight cross-device check when returning to this tab: detect if another device/session
+  // saved newer answers while this tab was away.
+  useEffect(() => {
+    if (!canEdit || loading || !candidateId) return;
+    let checking = false;
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible' || checking || hasUnsavedChanges()) return;
+      checking = true;
+      void (async () => {
+        try {
+          const { data, error: checkErr } = await supabase
+            .from('answers')
+            .select('question_id, updated_at')
+            .eq('candidate_id', candidateId);
+          if (checkErr || !Array.isArray(data)) return;
+          for (const row of data as Array<{ question_id: string; updated_at: string | null }>) {
+            if (!row.updated_at) continue;
+            const known = serverUpdatedAtRef.current[row.question_id];
+            if (!known) {
+              setRemoteConflictDetected(true);
+              return;
+            }
+            const srvMs = Date.parse(row.updated_at);
+            const knownMs = Date.parse(known);
+            if (Number.isFinite(srvMs) && Number.isFinite(knownMs) && srvMs > knownMs + 500) {
+              setRemoteConflictDetected(true);
+              return;
+            }
+          }
+        } catch {
+          // Best-effort check; ignore transient offline errors
+        } finally {
+          checking = false;
+        }
+      })();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [canEdit, loading, candidateId, hasUnsavedChanges]);
 
   // Warn before closing/reloading the tab if any edits are unsaved, in flight, or errored.
   useEffect(() => {
@@ -349,6 +441,16 @@ export default function AssessmentPage() {
     return { answeredById: map, answeredCount: count, unansweredIds: missing };
   }, [questions, answers]);
   const totalMarks = useMemo(() => questions.reduce((n, q) => n + Number(q.max_score), 0), [questions]);
+  const erroredQuestionIds = useMemo(
+    () => new Set(permanentErrorEntries.map((e) => e.questionId)),
+    [permanentErrorEntries],
+  );
+  const firstErrorEntry = permanentErrorEntries[0] ?? null;
+  const currentDiagramError = useMemo(
+    () =>
+      permanentErrorEntries.find((e) => e.questionId === currentQ?.id && e.channel === 'diagram')?.message ?? null,
+    [permanentErrorEntries, currentQ?.id],
+  );
 
   const saveLabel =
     saveStatus === 'saving'
@@ -445,10 +547,77 @@ export default function AssessmentPage() {
         ? 'border-amber-300 bg-amber-50 text-amber-900 dark:text-amber-300'
         : 'border-slate-200 bg-slate-50 text-slate-700';
 
+  const showSaveErrorBanner = Boolean(saveError && (hasPermanentError || !actionError));
+  const stickyHeaderBanner =
+    serverExpired || actionError || showSaveErrorBanner || localBackupWarning ? (
+      <>
+        {serverExpired && (
+          <Alert tone="rose">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Your assessment access window has expired on the server. Editing and submission are now closed;
+                previously saved answers remain recorded.
+              </span>
+              <Button variant="secondary" size="sm" onClick={() => void signOut()}>
+                Sign out
+              </Button>
+            </div>
+          </Alert>
+        )}
+        {actionError && (
+          <Alert tone="rose">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{actionError}</span>
+              <div className="flex items-center gap-2">
+                {showForceSignOut && (
+                  <Button variant="danger" size="sm" onClick={() => void signOut()}>
+                    Sign out without saving
+                  </Button>
+                )}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setActionError(null);
+                    setShowForceSignOut(false);
+                  }}
+                >
+                  Dismiss
+                </Button>
+              </div>
+            </div>
+          </Alert>
+        )}
+        {showSaveErrorBanner && (
+          <Alert tone={hasPermanentError ? 'rose' : 'amber'}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{saveError}</span>
+              {hasPermanentError && firstErrorEntry && firstErrorEntry.questionId !== currentQ?.id && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void selectQuestion(firstErrorEntry.questionId)}
+                >
+                  Go to {firstErrorEntry.questionId}
+                </Button>
+              )}
+            </div>
+          </Alert>
+        )}
+        {localBackupWarning && (
+          <Alert tone="amber">
+            Browser local backup storage is full for a large answer — please keep this tab open until all changes finish
+            saving.
+          </Alert>
+        )}
+      </>
+    ) : null;
+
   return (
     <div className="min-h-screen">
       <CandidateHeader
         subtitle={assessment?.cycle_name}
+        banner={stickyHeaderBanner}
         right={
           <>
             {remainingMs !== null && candidate && (
@@ -462,11 +631,23 @@ export default function AssessmentPage() {
             <span className="hidden h-8 items-center whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 font-mono text-xs text-slate-700 sm:inline-flex">
               {isPaused ? 'Paused' : 'Active'}: {formatDuration(activeSeconds)}
             </span>
-            <span
-              className={`inline-flex h-8 items-center whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium ${saveChipTone}`}
-            >
-              {saveLabel}
-            </span>
+            {saveStatus === 'permanent_error' && firstErrorEntry ? (
+              <button
+                type="button"
+                onClick={() => void selectQuestion(firstErrorEntry.questionId)}
+                title={saveError ?? 'Action needed to save'}
+                className={`inline-flex h-8 cursor-pointer items-center whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium transition hover:opacity-90 ${saveChipTone}`}
+              >
+                {saveLabel}
+              </button>
+            ) : (
+              <span
+                title={saveError ?? undefined}
+                className={`inline-flex h-8 items-center whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium ${saveChipTone}`}
+              >
+                {saveLabel}
+              </span>
+            )}
             <span className="hidden h-5 w-px bg-slate-200 sm:block" aria-hidden="true" />
             <Button
               variant="secondary"
@@ -531,6 +712,7 @@ export default function AssessmentPage() {
             <nav className="mt-4 space-y-1">
               {questions.map((q) => {
                 const answered = Boolean(answeredById[q.id]);
+                const hasError = erroredQuestionIds.has(q.id);
                 const selected = q.id === currentQ?.id;
                 return (
                   <button
@@ -549,9 +731,9 @@ export default function AssessmentPage() {
                     </span>
                     <span
                       className={`h-2 w-2 shrink-0 rounded-full ${
-                        answered ? 'bg-emerald-500' : 'bg-slate-300'
+                        hasError ? 'bg-rose-500' : answered ? 'bg-emerald-500' : 'bg-slate-300'
                       }`}
-                      title={answered ? 'Answered' : 'Not answered'}
+                      title={hasError ? 'Save error — action needed' : answered ? 'Answered' : 'Not answered'}
                     />
                   </button>
                 );
@@ -562,19 +744,6 @@ export default function AssessmentPage() {
 
         {/* Main question editor */}
         <main className="space-y-4">
-          {serverExpired && (
-            <Alert tone="rose">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  Your assessment access window has expired on the server. Editing and submission are now closed;
-                  previously saved answers remain recorded.
-                </span>
-                <Button variant="secondary" size="sm" onClick={() => void signOut()}>
-                  Sign out
-                </Button>
-              </div>
-            </Alert>
-          )}
           {!serverExpired && remainingMs !== null && remainingMs > 0 && remainingMs <= WARN_WINDOW_MS && candidate && (
             <Alert tone={remainingMs <= CRITICAL_WINDOW_MS ? 'rose' : 'amber'}>
               Your access window closes in <strong>{formatRemainingWindow(remainingMs)}</strong> (
@@ -582,31 +751,43 @@ export default function AssessmentPage() {
               expires.
             </Alert>
           )}
-          {actionError && (
-            <Alert tone="rose">
+          {otherTabOpen && (
+            <Alert tone="amber">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span>{actionError}</span>
+                <span>
+                  This assessment appears to be open in another browser tab. Keep only one tab open while editing to
+                  avoid overwriting changes.
+                </span>
+                <Button variant="secondary" size="sm" onClick={() => setOtherTabOpen(false)}>
+                  Dismiss
+                </Button>
+              </div>
+            </Alert>
+          )}
+          {remoteConflictDetected && (
+            <Alert tone="amber">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Newer answers were saved from another device or session. Reload to sync the latest version before
+                  continuing.
+                </span>
                 <div className="flex items-center gap-2">
-                  {showForceSignOut && (
-                    <Button variant="danger" size="sm" onClick={() => void signOut()}>
-                      Sign out without saving
-                    </Button>
-                  )}
                   <Button
-                    variant="secondary"
                     size="sm"
                     onClick={() => {
-                      setActionError(null);
-                      setShowForceSignOut(false);
+                      setRemoteConflictDetected(false);
+                      setLoadNonce((n) => n + 1);
                     }}
                   >
+                    Reload latest
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={() => setRemoteConflictDetected(false)}>
                     Dismiss
                   </Button>
                 </div>
               </div>
             </Alert>
           )}
-          {saveError && <Alert tone={hasPermanentError ? 'rose' : 'amber'}>{saveError}</Alert>}
           {recoveredCount > 0 && (
             <Alert tone="sky">
               Recovered {recoveredCount} unsynced local edit{recoveredCount === 1 ? '' : 's'} from this browser and queued them to save.
@@ -696,6 +877,8 @@ export default function AssessmentPage() {
                           key={`${currentQ.id}-diagram`}
                           initialScene={answers[currentQ.id]?.diagram_scene ?? null}
                           disabled={!canEdit}
+                          saveError={currentDiagramError}
+                          isPermanentError={Boolean(currentDiagramError)}
                           onSaveDiagram={handleDiagramSave}
                         />
                       </Suspense>

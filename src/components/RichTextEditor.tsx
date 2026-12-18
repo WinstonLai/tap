@@ -39,6 +39,7 @@ function RichTextEditor({ value, disabled, onChange }: RichTextEditorProps) {
       orderedList: ctx.editor?.isActive('orderedList') ?? false,
       heading3: ctx.editor?.isActive('heading', { level: 3 }) ?? false,
       table: ctx.editor?.isActive('table') ?? false,
+      tableHeader: ctx.editor?.isActive('tableHeader') ?? false,
     }),
   });
 
@@ -133,6 +134,16 @@ function RichTextEditor({ value, disabled, onChange }: RichTextEditorProps) {
             <button
               type="button"
               disabled={disabled}
+              title="Insert row above"
+              onClick={() => !disabled && editor.chain().focus().addRowBefore().run()}
+              className={btn(false)}
+            >
+              + Row above
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              title="Insert row below"
               onClick={() => !disabled && editor.chain().focus().addRowAfter().run()}
               className={btn(false)}
             >
@@ -141,6 +152,7 @@ function RichTextEditor({ value, disabled, onChange }: RichTextEditorProps) {
             <button
               type="button"
               disabled={disabled}
+              title="Delete current row"
               onClick={() => !disabled && editor.chain().focus().deleteRow().run()}
               className={btn(false)}
             >
@@ -149,6 +161,7 @@ function RichTextEditor({ value, disabled, onChange }: RichTextEditorProps) {
             <button
               type="button"
               disabled={disabled}
+              title="Insert column right"
               onClick={() => !disabled && editor.chain().focus().addColumnAfter().run()}
               className={btn(false)}
             >
@@ -157,10 +170,21 @@ function RichTextEditor({ value, disabled, onChange }: RichTextEditorProps) {
             <button
               type="button"
               disabled={disabled}
+              title="Delete current column"
               onClick={() => !disabled && editor.chain().focus().deleteColumn().run()}
               className={btn(false)}
             >
               − Col
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              aria-pressed={active?.tableHeader ?? false}
+              title="Toggle header row styling"
+              onClick={() => !disabled && editor.chain().focus().toggleHeaderRow().run()}
+              className={btn(active?.tableHeader ?? false)}
+            >
+              Header row
             </button>
             <button
               type="button"

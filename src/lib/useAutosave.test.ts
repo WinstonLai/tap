@@ -430,4 +430,121 @@ describe('useAutosave', () => {
       h.unmount();
     }
   });
+
+  it('rejects oversized code/diagram patches client-side with zero network calls and keeps sibling channels saving (TC-6.7)', async () => {
+    upsertMock.mockResolvedValue({ error: null });
+
+    const h = mountAutosave('cand-9', 'assess-1', true);
+    try {
+      const hugeDiagram = {
+        elements: [{ id: 'img-1', type: 'image', fileId: 'f1' }],
+        files: { f1: { dataURL: `data:image/png;base64,${'A'.repeat(15_100_000)}` } },
+      };
+      act(() => {
+        h.api.enqueue('B1', { diagram_scene: hugeDiagram }, 'diagram', 50);
+        h.api.enqueue('B1', { rich_text_json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Design notes' }] }] } }, 'rich_text', 50);
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(60);
+        await Promise.resolve();
+      });
+
+      // Only the rich_text explanation hit Supabase; oversized diagram never called upsert
+      expect(upsertMock).toHaveBeenCalledTimes(1);
+      expect('rich_text_json' in upsertMock.mock.calls[0][0]).toBe(true);
+      expect(h.api.hasPermanentError).toBe(true);
+      expect(h.api.status).toBe('permanent_error');
+      expect(h.api.permanentErrorEntries).toHaveLength(1);
+      expect(h.api.permanentErrorEntries[0].questionId).toBe('B1');
+      expect(h.api.permanentErrorEntries[0].channel).toBe('diagram');
+      expect(h.api.errorText).toContain('15.0 MB');
+
+      // Deleting pasted images shrinks diagram below 15 MB -> error clears and diagram saves
+      act(() => {
+        h.api.enqueue('B1', { diagram_scene: { elements: [{ id: 'box' }], files: {} } }, 'diagram', 50);
+      });
+      const res = await act(async () => h.api.flushAll());
+      expect(res.ok).toBe(true);
+      expect(h.api.hasPermanentError).toBe(false);
+      expect(h.api.status).toBe('saved');
+      expect(upsertMock).toHaveBeenCalledTimes(2);
+    } finally {
+      h.unmount();
+    }
+  });
+
+  it('preserves permanently oversized edits across 3 consecutive reloads and sibling field updates (TC-7.5)', async () => {
+    const storageKey = 'h365_pending_cand-10_assess-1__C1:code';
+    const oversizedCode = 'x'.repeat(210_000);
+    const serverAnswers: Record<string, Answer> = {
+      C1: {
+        candidate_id: 'cand-10',
+        assessment_id: 'assess-1',
+        question_id: 'C1',
+        rich_text_json: null,
+        rich_text_html: null,
+        rich_text_plain: null,
+        code: 'SELECT 1',
+        code_language: 'sql',
+        diagram_scene: null,
+        diagram_png: null,
+        updated_at: '2026-10-10T10:00:00Z',
+      },
+    };
+    upsertMock.mockResolvedValue({ data: { updated_at: '2026-10-10T10:01:00Z' }, error: null });
+
+    // Initial session: paste >200 KB code -> client-side permanent error, then toggle language & edit notes
+    const h1 = mountAutosave('cand-10', 'assess-1', true);
+    try {
+      act(() => {
+        h1.api.enqueue('C1', { code: oversizedCode }, 'code', 50, '2026-10-10T10:00:00Z');
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(60);
+        await Promise.resolve();
+      });
+      expect(h1.api.hasPermanentError).toBe(true);
+      expect(upsertMock).not.toHaveBeenCalled();
+
+      // Toggling code_language on the same 'code' channel must NOT drop the unsaved oversized code
+      act(() => {
+        h1.api.enqueue('C1', { code_language: 'pyspark' }, 'code', 50, '2026-10-10T10:00:00Z');
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(60);
+        await Promise.resolve();
+      });
+      expect(h1.api.hasPermanentError).toBe(true);
+      expect(upsertMock).not.toHaveBeenCalled();
+      expect(window.localStorage.getItem(storageKey)).toBeTruthy();
+      const storedAfterToggle = JSON.parse(window.localStorage.getItem(storageKey)!);
+      expect(storedAfterToggle.patch.code).toBe(oversizedCode);
+      expect(storedAfterToggle.patch.code_language).toBe('pyspark');
+    } finally {
+      h1.unmount();
+    }
+
+    // Simulate 3 consecutive browser reloads without fixing the oversized code
+    for (let reload = 1; reload <= 3; reload += 1) {
+      const h = mountAutosave('cand-10', 'assess-1', true);
+      try {
+        let rec!: { merged: Record<string, Answer>; recoveredCount: number };
+        act(() => {
+          rec = h.api.recoverLocalEdits(serverAnswers);
+        });
+        expect(rec.recoveredCount, `reload #${reload}`).toBe(1);
+        expect(rec.merged.C1.code, `reload #${reload}`).toBe(oversizedCode);
+
+        await act(async () => {
+          vi.advanceTimersByTime(250);
+          await Promise.resolve();
+        });
+        expect(h.api.hasPermanentError, `reload #${reload}`).toBe(true);
+        expect(window.localStorage.getItem(storageKey), `reload #${reload}`).toBeTruthy();
+      } finally {
+        h.unmount();
+      }
+    }
+  });
 });
