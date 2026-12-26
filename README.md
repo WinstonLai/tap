@@ -1,6 +1,6 @@
 # Healthy 365 Tech Assessment Portal
 
-Online technical assessment portal for **HPB CDOO Data Engineering** recruitment cycles. Built on the same static React SPA (GitHub Pages) + Supabase free-tier architecture as [`Tech_Assessment_Portal`](https://github.com/WinstonLai/Tech_Assessment_Portal), extended with **multi-batch variation management** and an **AI-powered Healthy 365 assessment & sample-data generator**.
+Online technical assessment portal for **HPB CDOO Data Engineering** recruitment cycles. Built on the same static React SPA (GitHub Pages) + Supabase free-tier architecture as its predecessor, `Tech_Assessment_Portal` (now archived), extended with **multi-batch variation management** and an **AI-powered Healthy 365 assessment & sample-data generator**.
 
 ## Key Features
 
