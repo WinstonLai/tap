@@ -1,6 +1,10 @@
 import { memo, useEffect, useId, useMemo, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
-import { renderMarkdownHtml } from '../lib/markdown';
+import { renderMarkdownHtml } from '../lib/richtext/markdown';
 import type { AssessmentStatus } from '../lib/types';
+
+export const FORM_LABEL_CLASS = 'block text-sm font-medium text-slate-700';
+export const FORM_INPUT_CLASS =
+  'mt-1 w-full rounded-lg border border-slate-300 bg-surface px-3 py-2 text-sm text-slate-800';
 
 export function Button({
   variant = 'primary',

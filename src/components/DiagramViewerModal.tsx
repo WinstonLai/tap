@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Excalidraw } from '@excalidraw/excalidraw';
 import '@excalidraw/excalidraw/index.css';
 import type { DiagramScene, RubricHit } from '../lib/types';
-import { configureExcalidrawAssets, useExcalidrawMount } from '../lib/excalidrawAssets';
-import { computeCenteredZoom, prepareViewerScene, stepZoom, VIEWER_ZOOM_STOPS } from '../lib/diagramViewer';
+import { configureExcalidrawAssets, useExcalidrawMount } from '../lib/diagram/excalidrawAssets';
+import { computeCenteredZoom, prepareViewerScene, stepZoom, VIEWER_ZOOM_STOPS } from '../lib/diagram/diagramViewer';
 import { useTheme } from '../lib/theme';
-import { MinimizeIcon } from './icons';
+import { FitScreenIcon, MinimizeIcon, SidebarIcon } from './icons';
+import RubricChecklist from './RubricChecklist';
 import { Badge, Button, Markdown } from './ui';
 
 configureExcalidrawAssets();
@@ -29,26 +30,6 @@ export interface DiagramViewerModalProps {
   modelAnswerMd?: string | null;
   rubricHits?: RubricHit[] | null;
   onClose: () => void;
-}
-
-function FitScreenIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
-      <path d="M4 9V5a1 1 0 0 1 1-1h4" />
-      <path d="M20 9V5a1 1 0 0 0-1-1h-4" />
-      <path d="M4 15v4a1 1 0 0 0 1 1h4" />
-      <path d="M20 15v4a1 1 0 0 1-1 1h-4" />
-    </svg>
-  );
-}
-
-function SidebarIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M15 4v16" />
-    </svg>
-  );
 }
 
 /**
@@ -333,32 +314,7 @@ export default function DiagramViewerModal({
               </div>
             )}
 
-            {rubricHits && rubricHits.length > 0 && (
-              <div>
-                <h3 className="mb-1.5 text-xs font-semibold uppercase text-slate-500">Keyword Rubric Checks</h3>
-                <ul className="space-y-1 text-xs">
-                  {rubricHits.map((h) => (
-                    <li key={h.id} className="flex items-center justify-between gap-2 rounded bg-slate-50 px-2.5 py-1.5">
-                      <span>
-                        <span
-                          className={
-                            h.matched
-                              ? 'mr-1.5 font-bold text-emerald-700 dark:text-emerald-400'
-                              : 'mr-1.5 font-bold text-rose-700 dark:text-rose-400'
-                          }
-                        >
-                          {h.matched ? '✓' : '✗'}
-                        </span>
-                        {h.label}
-                      </span>
-                      <span className="font-mono text-slate-500">
-                        {h.matched ? h.points : 0}/{h.points}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+            {rubricHits && rubricHits.length > 0 && <RubricChecklist hits={rubricHits} />}
           </aside>
         )}
       </div>

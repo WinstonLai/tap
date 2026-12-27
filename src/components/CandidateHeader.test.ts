@@ -31,8 +31,8 @@ describe('CandidateHeader & AssessmentPage title display', () => {
     expect(html).toContain('Code exceeds the 200 KB maximum allowed size.');
   });
 
-  it('displays the full assessment title in a dedicated full-width bar on AssessmentPage instead of cramming it into the header subtitle', () => {
-    const src = readFileSync(resolve('src/pages/candidate/AssessmentPage.tsx'), 'utf8');
+  it('displays the full assessment title in a dedicated full-width bar on CandidateWorkspacePage instead of cramming it into the header subtitle', () => {
+    const src = readFileSync(resolve('src/pages/candidate/CandidateWorkspacePage.tsx'), 'utf8');
     expect(src).toContain('subtitle={assessment?.cycle_name}');
     expect(src).not.toContain('`${assessment.cycle_name} · ${assessment.title}`');
     expect(src).toContain('{assessment.title}');

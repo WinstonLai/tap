@@ -5,7 +5,7 @@ Online technical assessment portal for **HPB CDOO Data Engineering** recruitment
 ## Key Features
 
 ### Candidate Portal
-- **Issued Accounts & Scheduled Access**: Email/password sign-in (self-signup disabled), optional scheduled start time and expiry windows verified against the server clock (`ScheduledGate` & Postgres RLS).
+- **Issued Accounts & Scheduled Access**: Email/password sign-in (self-signup disabled), optional scheduled start time and expiry windows verified against the server clock (`ScheduledGatePage` & Postgres RLS).
 - **Per-Variation Isolation**: Each candidate sees only the questions, instructions, and Healthy 365 sample dataset `.zip` belonging to their assigned recruitment-cycle variation (enforced by Postgres RLS, compound foreign keys, and Storage object policies).
 - **Rich Editors**:
   - **Rich Text** (Tiptap with formatting & contextual table row/column controls)

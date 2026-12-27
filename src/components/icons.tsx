@@ -62,52 +62,44 @@ export function ClockIcon() {
   );
 }
 
-export function SquircleTileDefs({ uid }: { uid: string }) {
+export function FitScreenIcon() {
   return (
-    <>
-      <linearGradient id={`${uid}-bg`} x1="4" y1="2" x2="60" y2="62" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#052e2b" />
-        <stop offset="52%" stopColor="#073b3a" />
-        <stop offset="100%" stopColor="#0a2540" />
-      </linearGradient>
-      <radialGradient
-        id={`${uid}-aura-tl`}
-        cx="0"
-        cy="0"
-        r="1"
-        gradientUnits="userSpaceOnUse"
-        gradientTransform="translate(14 12) rotate(45) scale(36)"
-      >
-        <stop offset="0%" stopColor="#a3e635" stopOpacity="0.34" />
-        <stop offset="100%" stopColor="#34d399" stopOpacity="0" />
-      </radialGradient>
-      <radialGradient
-        id={`${uid}-aura-br`}
-        cx="0"
-        cy="0"
-        r="1"
-        gradientUnits="userSpaceOnUse"
-        gradientTransform="translate(54 54) rotate(-135) scale(34)"
-      >
-        <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.34" />
-        <stop offset="100%" stopColor="#8b5cf6" stopOpacity="0" />
-      </radialGradient>
-      <linearGradient id={`${uid}-rim`} x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#bef264" stopOpacity="0.55" />
-        <stop offset="50%" stopColor="#34d399" stopOpacity="0.35" />
-        <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.5" />
-      </linearGradient>
-    </>
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <path d="M4 9V5a1 1 0 0 1 1-1h4" />
+      <path d="M20 9V5a1 1 0 0 0-1-1h-4" />
+      <path d="M4 15v4a1 1 0 0 0 1 1h4" />
+      <path d="M20 15v4a1 1 0 0 1-1 1h-4" />
+    </svg>
   );
 }
 
-export function SquircleTileRects({ uid }: { uid: string }) {
+export function SidebarIcon() {
   return (
-    <>
-      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#${uid}-bg)`} />
-      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#${uid}-aura-tl)`} />
-      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#${uid}-aura-br)`} />
-      <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke={`url(#${uid}-rim)`} strokeWidth="1.5" />
-    </>
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M15 4v16" />
+    </svg>
   );
 }

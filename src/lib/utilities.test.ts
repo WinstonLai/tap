@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { fetchAllRows } from './paginate';
-import { shouldApplyRecovered } from './recovery';
-import { describeCandidateRpcError, describeSaveError, isPermanentSaveError } from './saveErrors';
-import { buildCsp } from '../../csp';
-import { csvCell } from './csv';
-import { renderAnswerNodesHtml } from './answerHtml';
-import { createTiptapExtensions } from './tiptapExtensions';
+import { shouldApplyRecovered } from './autosave/answerRecovery';
+import { describeCandidateRpcError, describeSaveError, isPermanentSaveError } from './autosave/saveErrors';
+import { buildCsp } from '../../vite-plugins/cspPlugin';
+import { csvCell } from './scoring/csv';
+import { renderAnswerNodesHtml } from './richtext/answerHtml';
+import { createTiptapExtensions } from './richtext/tiptapExtensions';
 
 describe('core portal utilities', () => {
   it('paginates past PostgREST 1000-row limit', async () => {

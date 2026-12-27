@@ -1,11 +1,10 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
 import { EditorContent, useEditor, useEditorState, type JSONContent } from '@tiptap/react';
-import { createTiptapExtensions } from '../lib/tiptapExtensions';
+import { createTiptapExtensions } from '../lib/richtext/tiptapExtensions';
 
 export interface RichTextEditorProps {
   value: JSONContent | null;
   disabled?: boolean;
-  placeholder?: string;
   onChange: (payload: { json: JSONContent }) => void;
 }
 

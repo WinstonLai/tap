@@ -1,7 +1,9 @@
 import type { JSONContent } from '@tiptap/react';
-import type { Healthy365ModuleId } from '../../supabase/functions/_shared/ai/healthy365Domain';
+import type { AnswerType, Healthy365ModuleId } from '../../supabase/functions/_shared/ai/healthy365Domain';
+import type { AnomalyGroundTruth } from '../../supabase/functions/_shared/ai/healthy365DataGenerator';
 
-export type AnswerType = 'rich_text' | 'code' | 'diagram_plus_text';
+export type { AnswerType };
+export type AnomalyEntry = AnomalyGroundTruth;
 export type CandidateStatus = 'not_started' | 'in_progress' | 'submitted';
 export type AssessmentStatus = 'draft' | 'published' | 'archived';
 export type CodeLanguage = 'sql' | 'pyspark';
@@ -26,14 +28,6 @@ export interface Assessment {
   created_by?: string | null;
   created_at: string;
   updated_at: string;
-}
-
-export interface AnomalyEntry {
-  table: string;
-  code: string;
-  injectedCount: number;
-  sampleIds: string[];
-  description: string;
 }
 
 export interface GenerationLog {

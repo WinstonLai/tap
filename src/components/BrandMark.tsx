@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { SquircleTileDefs, SquircleTileRects } from './icons';
+import { SquircleTileDefs, SquircleTileRects } from './BrandSquircleTile';
 
 export default function BrandMark({
   className = 'h-8 w-8',

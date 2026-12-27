@@ -1,15 +1,28 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { DATA_BUCKET, errorMessage, supabase } from '../../lib/supabase';
-import { normalizeDatabricksEdition, withCodeEditorGuideline } from '../../lib/candidateInstructions';
-import type { AnswerKey, Assessment, GenerationLog, Question, RubricItem } from '../../lib/types';
+import { validateGeneratedAssessment } from '../../../supabase/functions/_shared/ai/assessmentValidator';
 import {
   HEALTHY365_MODULES,
+  randomVariationSeed,
   type GeneratedAssessmentPayload,
 } from '../../../supabase/functions/_shared/ai/healthy365Domain';
-import { checkRegexSafety, validateGeneratedAssessment } from '../../../supabase/functions/_shared/ai/validator';
-import AdminHeader from './AdminHeader';
-import { Alert, assessmentStatusTone, Badge, Button, ConfirmModal, Markdown, Modal, Spinner } from '../../components/ui';
+import AdminHeader from '../../components/AdminHeader';
+import {
+  Alert,
+  assessmentStatusTone,
+  Badge,
+  Button,
+  ConfirmModal,
+  Markdown,
+  Modal,
+  Spinner,
+} from '../../components/ui';
+import { normalizeDatabricksEdition, withCodeEditorGuideline } from '../../lib/candidateInstructions';
+import { DATA_BUCKET, errorMessage, supabase } from '../../lib/supabase';
+import type { AnswerKey, Assessment, GenerationLog, Question } from '../../lib/types';
+import QuestionEditorCard, { type QuestionSavePatch } from './components/QuestionEditorCard';
+import SampleDataGroundTruthPanel from './components/SampleDataGroundTruthPanel';
+import ValidationSelfCheckPanel from './components/ValidationSelfCheckPanel';
 
 export default function AssessmentDetailPage() {
   const { assessmentId } = useParams();
@@ -298,7 +311,7 @@ export default function AssessmentDetailPage() {
     setBusyAction('regen-data');
     setError(null);
     try {
-      const newSeed = Math.floor(1000 + Math.random() * 8999);
+      const newSeed = randomVariationSeed();
       const { error: fnErr } = await supabase.functions.invoke('ai-generate-assessment', {
         body: { action: 'regenerate_data', assessmentId: assessment.id, seed: newSeed },
       });
@@ -315,79 +328,73 @@ export default function AssessmentDetailPage() {
     }
   };
 
-  const handleSaveQuestion = useCallback(
-    async (
-      q: Question,
-      patch: { title: string; prompt_md: string; max_score: number; model_answer_md: string; rubric: RubricItem[] },
-    ) => {
-      const currentAssessment = assessmentRef.current;
-      if (!currentAssessment) return;
-      setBusyAction(`save-${q.id}`);
-      setError(null);
-      try {
-        const [qRes, kRes] = await Promise.all([
-          supabase
-            .from('questions')
-            .update({ title: patch.title, prompt_md: patch.prompt_md, max_score: patch.max_score })
-            .eq('assessment_id', currentAssessment.id)
-            .eq('id', q.id)
-            .select()
-            .single(),
-          supabase
-            .from('answer_key')
-            .upsert({
-              assessment_id: currentAssessment.id,
-              question_id: q.id,
-              model_answer_md: patch.model_answer_md,
-              rubric: patch.rubric,
-            })
-            .select()
-            .single(),
-        ]);
-        // Sync whichever side succeeded so UI matches DB even on partial failure
-        if (qRes.data) {
-          const updatedQ = qRes.data as Question;
-          setQuestions((prev) => prev.map((x) => (x.id === q.id ? updatedQ : x)));
-        }
-        if (kRes.data) {
-          setKeys((prev) => ({ ...prev, [q.id]: kRes.data as AnswerKey }));
-        }
-        if (qRes.error || kRes.error) {
-          setError(await errorMessage(qRes.error ?? kRes.error));
+  const handleSaveQuestion = useCallback(async (q: Question, patch: QuestionSavePatch) => {
+    const currentAssessment = assessmentRef.current;
+    if (!currentAssessment) return;
+    setBusyAction(`save-${q.id}`);
+    setError(null);
+    try {
+      const [qRes, kRes] = await Promise.all([
+        supabase
+          .from('questions')
+          .update({ title: patch.title, prompt_md: patch.prompt_md, max_score: patch.max_score })
+          .eq('assessment_id', currentAssessment.id)
+          .eq('id', q.id)
+          .select()
+          .single(),
+        supabase
+          .from('answer_key')
+          .upsert({
+            assessment_id: currentAssessment.id,
+            question_id: q.id,
+            model_answer_md: patch.model_answer_md,
+            rubric: patch.rubric,
+          })
+          .select()
+          .single(),
+      ]);
+      // Sync whichever side succeeded so UI matches DB even on partial failure
+      if (qRes.data) {
+        const updatedQ = qRes.data as Question;
+        setQuestions((prev) => prev.map((x) => (x.id === q.id ? updatedQ : x)));
+      }
+      if (kRes.data) {
+        setKeys((prev) => ({ ...prev, [q.id]: kRes.data as AnswerKey }));
+      }
+      if (qRes.error || kRes.error) {
+        setError(await errorMessage(qRes.error ?? kRes.error));
+        return;
+      }
+
+      // Keep assessments.total_marks in sync after editing question max_score
+      const nextTotal =
+        Math.round(
+          questionsRef.current.reduce(
+            (sum, item) => sum + (item.id === q.id ? Number(patch.max_score) : Number(item.max_score)),
+            0,
+          ) * 100,
+        ) / 100;
+      if (nextTotal > 0 && nextTotal !== Number(currentAssessment.total_marks)) {
+        const { data: aUpd, error: aUpdErr } = await supabase
+          .from('assessments')
+          .update({ total_marks: nextTotal })
+          .eq('id', currentAssessment.id)
+          .select()
+          .single();
+        if (aUpdErr) {
+          setError(`Saved ${q.id}, but could not sync total marks: ${await errorMessage(aUpdErr)}`);
           return;
         }
-
-        // Keep assessments.total_marks in sync after editing question max_score
-        const nextTotal =
-          Math.round(
-            questionsRef.current.reduce(
-              (sum, item) => sum + (item.id === q.id ? Number(patch.max_score) : Number(item.max_score)),
-              0,
-            ) * 100,
-          ) / 100;
-        if (nextTotal > 0 && nextTotal !== Number(currentAssessment.total_marks)) {
-          const { data: aUpd, error: aUpdErr } = await supabase
-            .from('assessments')
-            .update({ total_marks: nextTotal })
-            .eq('id', currentAssessment.id)
-            .select()
-            .single();
-          if (aUpdErr) {
-            setError(`Saved ${q.id}, but could not sync total marks: ${await errorMessage(aUpdErr)}`);
-            return;
-          }
-          if (aUpd) setAssessment(aUpd as Assessment);
-        }
-
-        setNotice(`Saved ${q.id}.`);
-      } catch (e) {
-        setError(await errorMessage(e));
-      } finally {
-        setBusyAction(null);
+        if (aUpd) setAssessment(aUpd as Assessment);
       }
-    },
-    [],
-  );
+
+      setNotice(`Saved ${q.id}.`);
+    } catch (e) {
+      setError(await errorMessage(e));
+    } finally {
+      setBusyAction(null);
+    }
+  }, []);
 
   const openRegenerateQuestionModal = useCallback((qId: string) => {
     setRegenQuestionId(qId);
@@ -433,7 +440,7 @@ export default function AssessmentDetailPage() {
 
   const publishedIntroMd = useMemo(
     () => (assessment ? withCodeEditorGuideline(assessment.intro_md) : ''),
-    [assessment?.intro_md],
+    [assessment],
   );
 
   if (loading) {
@@ -465,7 +472,10 @@ export default function AssessmentDetailPage() {
       <AdminHeader />
       <main className="mx-auto max-w-7xl px-4 py-6">
         <div className="mb-4">
-          <Link to="/admin/assessments" className="text-sm font-medium text-emerald-700 dark:text-emerald-400 hover:underline">
+          <Link
+            to="/admin/assessments"
+            className="text-sm font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
+          >
             ← Back to Assessments &amp; AI Studio
           </Link>
         </div>
@@ -477,9 +487,7 @@ export default function AssessmentDetailPage() {
         <div className="mb-6 flex flex-wrap items-start justify-between gap-4 rounded-xl border border-slate-200 bg-surface p-5 shadow-sm">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <Badge tone={assessmentStatusTone(assessment.status)}>
-                {assessment.status}
-              </Badge>
+              <Badge tone={assessmentStatusTone(assessment.status)}>{assessment.status}</Badge>
               <Badge tone="indigo">{assessment.cycle_name}</Badge>
               {(assessment.domain_modules ?? []).map((m) => (
                 <Badge key={m} tone="sky">
@@ -560,164 +568,15 @@ export default function AssessmentDetailPage() {
 
         {/* Validation & Sample Data grid */}
         <div className="mb-6 grid gap-6 lg:grid-cols-2">
-          {/* Validation & Self-Check */}
-          <section className="rounded-xl border border-slate-200 bg-surface p-5 shadow-sm">
-            <div className="flex items-center justify-between">
-              <h2 className="font-semibold text-slate-800">Rubric Validation &amp; Model Self-Check</h2>
-              {validation && (
-                <Badge tone={validation.valid ? 'emerald' : 'rose'}>
-                  {validation.valid ? 'Ready to publish' : `${validation.errors.length} issue(s)`}
-                </Badge>
-              )}
-            </div>
-            {validation && (
-              <div className="mt-3 space-y-3 text-xs">
-                <div className="flex flex-wrap gap-4 text-slate-600">
-                  <span>Questions: <strong>{validation.questionCount}</strong></span>
-                  <span>
-                    Total marks:{' '}
-                    <strong
-                      className={
-                        validation.totalMarks === 100
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-rose-700 dark:text-rose-400'
-                      }
-                    >
-                      {validation.totalMarks} / 100
-                    </strong>
-                  </span>
-                </div>
-                {validation.errors.length > 0 && (
-                  <Alert tone="rose">
-                    <ul className="list-disc pl-4 space-y-1">
-                      {validation.errors.slice(0, 8).map((e, i) => (
-                        <li key={i}>{e}</li>
-                      ))}
-                    </ul>
-                  </Alert>
-                )}
-                <div className="max-h-52 overflow-y-auto rounded-lg border border-slate-200">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-slate-500">
-                      <tr>
-                        <th className="px-2.5 py-1.5">Q</th>
-                        <th className="px-2.5 py-1.5">Rubric / Max</th>
-                        <th className="px-2.5 py-1.5">Model Score</th>
-                        <th className="px-2.5 py-1.5">Off-Topic</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200 font-mono">
-                      {validation.selfChecks.map((sc) => (
-                        <tr key={sc.questionId}>
-                          <td className="px-2.5 py-1.5 font-semibold">{sc.questionId}</td>
-                          <td className="px-2.5 py-1.5">
-                            {sc.rubricSum}/{sc.maxScore}
-                          </td>
-                          <td
-                            className={`px-2.5 py-1.5 font-medium ${
-                              sc.modelPct >= 85
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-rose-700 dark:text-rose-400'
-                            }`}
-                          >
-                            {sc.modelPct}%
-                          </td>
-                          <td
-                            className={`px-2.5 py-1.5 font-medium ${
-                              sc.offTopicPct <= 20
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-rose-700 dark:text-rose-400'
-                            }`}
-                          >
-                            {sc.offTopicPct}%
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* Sample Dataset & Admin Ground-Truth Anomalies */}
-          <section className="rounded-xl border border-slate-200 bg-surface p-5 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-semibold text-slate-800">Healthy 365 Sample Data &amp; Ground Truth</h2>
-              <div className="flex gap-2">
-                {isDraft && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={handleRegenerateData}
-                    disabled={busyAction === 'regen-data'}
-                  >
-                    {busyAction === 'regen-data' ? 'Synthesizing…' : '🎲 Regenerate CSVs'}
-                  </Button>
-                )}
-                {assessment.sample_data_path && (
-                  <Button size="sm" variant="secondary" onClick={handleDownloadZip}>
-                    ⬇ Download ZIP
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            <div className="mt-3 space-y-3 text-xs">
-              {!assessment.sample_data_path && (
-                <Alert tone="amber">
-                  No sample dataset ZIP is attached yet (cloned drafts clear the source ZIP to protect live
-                  variations).{' '}
-                  {isDraft
-                    ? 'Click “🎲 Regenerate CSVs” above to synthesize a fresh dataset before publishing.'
-                    : 'Candidates assigned to this variation will not see a sample data download.'}
-                </Alert>
-              )}
-              <div>
-                <p className="mb-1.5 font-medium text-slate-600">Packaged CSV Tables (visible to candidates):</p>
-                {(assessment.sample_data_files ?? []).length > 0 ? (
-                  <ul className="space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                    {(assessment.sample_data_files ?? []).map((f) => (
-                      <li key={f.filename} className="flex justify-between gap-2">
-                        <code className="font-mono text-emerald-700 dark:text-emerald-300">{f.filename}</code>
-                        <span className="text-slate-500">{f.rows.toLocaleString()} rows</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50 p-2.5 text-slate-500">
-                    No packaged CSV files yet.
-                  </p>
-                )}
-              </div>
-
-              {genLog?.anomaly_manifest && genLog.anomaly_manifest.length > 0 && (
-                <div>
-                  <p className="mb-1.5 font-medium text-amber-800 dark:text-amber-300">
-                    Planted Data-Quality Anomalies (Admin-Only Ground Truth):
-                  </p>
-                  <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-lg border border-amber-200 bg-amber-50/50 p-2.5">
-                    {genLog.anomaly_manifest.map((a) => (
-                      <div key={`${a.table}-${a.code}`} className="border-b border-amber-200/60 pb-1.5 last:border-0 last:pb-0">
-                        <div className="flex items-center justify-between font-semibold text-slate-800">
-                          <span>
-                            <code>{a.table}</code> · {a.code}
-                          </span>
-                          <Badge tone="amber">{a.injectedCount} rows</Badge>
-                        </div>
-                        <p className="text-slate-600">{a.description}</p>
-                        {a.sampleIds?.length > 0 && (
-                          <p className="font-mono text-[11px] text-slate-500">
-                            Samples: {a.sampleIds.join(', ')}
-                          </p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </section>
+          <ValidationSelfCheckPanel validation={validation} />
+          <SampleDataGroundTruthPanel
+            assessment={assessment}
+            genLog={genLog}
+            isDraft={isDraft}
+            regenerating={busyAction === 'regen-data'}
+            onRegenerateData={() => void handleRegenerateData()}
+            onDownloadZip={() => void handleDownloadZip()}
+          />
         </div>
 
         {/* Assessment Overview Editor */}
@@ -785,7 +644,6 @@ export default function AssessmentDetailPage() {
         </section>
       </main>
 
-      {/* Archive confirmation modal */}
       <ConfirmModal
         open={archiveConfirmOpen}
         title="Archive Published Variation?"
@@ -809,7 +667,6 @@ export default function AssessmentDetailPage() {
         </Alert>
       </ConfirmModal>
 
-      {/* Soft-block modal when publishing without sample data */}
       <ConfirmModal
         open={publishNoDataConfirmOpen}
         title="Publish Without Sample Data?"
@@ -833,7 +690,6 @@ export default function AssessmentDetailPage() {
         </p>
       </ConfirmModal>
 
-      {/* Delete variation confirmation modal */}
       <ConfirmModal
         open={deleteConfirmOpen}
         title="Delete Variation Permanently?"
@@ -850,7 +706,6 @@ export default function AssessmentDetailPage() {
         {modalError && <Alert tone="rose">{modalError}</Alert>}
       </ConfirmModal>
 
-      {/* Regenerate question instructions modal */}
       <Modal
         open={Boolean(regenQuestionId)}
         title={`Regenerate Question ${regenQuestionId ?? ''} with AI`}
@@ -906,207 +761,3 @@ export default function AssessmentDetailPage() {
     </div>
   );
 }
-
-const QuestionEditorCard = memo(function QuestionEditorCard({
-  question,
-  answerKey,
-  isDraft,
-  busy,
-  savingThis,
-  onSave,
-  onRegenerate,
-}: {
-  question: Question;
-  answerKey?: AnswerKey;
-  isDraft: boolean;
-  busy: boolean;
-  savingThis: boolean;
-  onSave: (
-    q: Question,
-    patch: {
-      title: string;
-      prompt_md: string;
-      max_score: number;
-      model_answer_md: string;
-      rubric: RubricItem[];
-    },
-  ) => Promise<void>;
-  onRegenerate: (questionId: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState(question.title);
-  const [maxScore, setMaxScore] = useState(Number(question.max_score));
-  const [promptMd, setPromptMd] = useState(question.prompt_md);
-  const [modelMd, setModelMd] = useState(answerKey?.model_answer_md ?? '');
-  const [rubricText, setRubricText] = useState(() => JSON.stringify(answerKey?.rubric ?? [], null, 2));
-  const [jsonErr, setJsonErr] = useState<string | null>(null);
-
-  useEffect(() => {
-    setTitle(question.title);
-    setMaxScore(Number(question.max_score));
-    setPromptMd(question.prompt_md);
-    setModelMd(answerKey?.model_answer_md ?? '');
-    setRubricText(JSON.stringify(answerKey?.rubric ?? [], null, 2));
-  }, [question, answerKey]);
-
-  const submitSave = () => {
-    try {
-      const trimmedTitle = title.trim();
-      const trimmedPrompt = promptMd.trim();
-      if (!trimmedTitle) throw new Error('Question title cannot be empty');
-      if (!trimmedPrompt) throw new Error('Question prompt cannot be empty');
-      if (!Number.isFinite(maxScore) || maxScore <= 0) {
-        throw new Error('Max score must be a positive number');
-      }
-      const parsed = JSON.parse(rubricText) as unknown;
-      if (!Array.isArray(parsed) || parsed.length === 0) {
-        throw new Error('Rubric must be a non-empty JSON array');
-      }
-      const normalized: RubricItem[] = parsed.map((raw, idx) => {
-        if (!raw || typeof raw !== 'object') throw new Error(`Rubric item #${idx + 1} must be an object`);
-        const r = raw as Record<string, unknown>;
-        const label = typeof r.label === 'string' ? r.label.trim() : '';
-        if (!label) throw new Error(`Rubric item #${idx + 1} is missing a label`);
-        const points = Number(r.points);
-        if (!Number.isFinite(points) || points <= 0) {
-          throw new Error(`Rubric item "${label}" must have positive numeric points`);
-        }
-        if (!Array.isArray(r.patterns) || r.patterns.length === 0) {
-          throw new Error(`Rubric item "${label}" must have at least one regex pattern`);
-        }
-        const patterns = r.patterns.map((p) => {
-          if (typeof p !== 'string') throw new Error(`Rubric item "${label}" contains a non-string pattern`);
-          const safeErr = checkRegexSafety(p);
-          if (safeErr) throw new Error(`Rubric item "${label}": unsafe regex "${p}" (${safeErr})`);
-          return p;
-        });
-        const match = r.match === 'all' ? 'all' : 'any';
-        const source =
-          r.source === 'text' || r.source === 'code' || r.source === 'diagram' || r.source === 'any'
-            ? r.source
-            : 'any';
-        return {
-          id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `${question.id}-${idx + 1}`,
-          label,
-          points,
-          patterns,
-          match,
-          source,
-        };
-      });
-      setJsonErr(null);
-      void onSave(question, {
-        title: trimmedTitle,
-        prompt_md: trimmedPrompt,
-        max_score: maxScore,
-        model_answer_md: modelMd,
-        rubric: normalized,
-      });
-    } catch (e) {
-      setJsonErr(e instanceof Error ? e.message : 'Invalid JSON');
-    }
-  };
-
-  return (
-    <div className="rounded-xl border border-slate-200 bg-surface shadow-sm">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left hover:bg-slate-50/70"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-mono text-sm font-bold text-emerald-700 dark:text-emerald-300">{question.id}</span>
-          <span className="font-medium text-slate-800">{question.title}</span>
-          <Badge tone="slate">{question.answer_type}</Badge>
-          <Badge tone="indigo">{question.max_score} marks</Badge>
-        </div>
-        <span className="text-xs text-slate-500">{open ? '▲ Hide' : '▼ Inspect / edit'}</span>
-      </button>
-
-      {open && (
-        <div className="space-y-4 border-t border-slate-200 p-5">
-          {jsonErr && <Alert tone="rose">Rubric JSON error: {jsonErr}</Alert>}
-
-          {isDraft ? (
-            <>
-              <div className="grid gap-3 sm:grid-cols-[1fr_120px]">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600">Title</label>
-                  <input
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-surface px-3 py-1.5 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600">Max Score</label>
-                  <input
-                    type="number"
-                    value={maxScore}
-                    onChange={(e) => setMaxScore(Number(e.target.value))}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-surface px-3 py-1.5 font-mono text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-4 lg:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600">Prompt (Markdown)</label>
-                  <textarea
-                    rows={8}
-                    value={promptMd}
-                    onChange={(e) => setPromptMd(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-surface p-2.5 font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600">Model Answer (Markdown, Admin-Only)</label>
-                  <textarea
-                    rows={8}
-                    value={modelMd}
-                    onChange={(e) => setModelMd(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-surface p-2.5 font-mono text-xs"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-600">Keyword Rubric (JSON array)</label>
-                <textarea
-                  rows={6}
-                  value={rubricText}
-                  onChange={(e) => setRubricText(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-surface p-2.5 font-mono text-xs"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2">
-                <Button size="sm" variant="secondary" onClick={() => onRegenerate(question.id)} disabled={busy}>
-                  ✨ Regenerate with AI
-                </Button>
-                <Button size="sm" onClick={submitSave} disabled={busy}>
-                  {savingThis ? 'Saving…' : 'Save question'}
-                </Button>
-              </div>
-            </>
-          ) : (
-            <div className="grid gap-4 lg:grid-cols-2">
-              <div>
-                <p className="mb-1 text-xs font-semibold uppercase text-slate-500">Prompt</p>
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                  <Markdown md={question.prompt_md} />
-                </div>
-              </div>
-              <div>
-                <p className="mb-1 text-xs font-semibold uppercase text-slate-500">Model Answer (Admin-Only)</p>
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-3">
-                  <Markdown md={answerKey?.model_answer_md ?? '*None*'} />
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-});

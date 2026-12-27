@@ -27,7 +27,7 @@ describe('BrandMark & favicon healthy-life icon', () => {
     for (const file of [
       'src/pages/LoginPage.tsx',
       'src/components/CandidateHeader.tsx',
-      'src/pages/admin/AdminHeader.tsx',
+      'src/components/AdminHeader.tsx',
     ]) {
       const src = readFileSync(resolve(file), 'utf8');
       expect(src, `${file} should render BrandMark`).toContain('<BrandMark');
