@@ -1,19 +1,15 @@
 // Ensures candidate assessment instructions always clarify that the portal code editor
 // has no runtime execution and encourage candidates to test code in Databricks Free Edition.
 
+import { normalizeDatabricksEdition } from '../../supabase/functions/_shared/ai/healthy365Domain';
+
+export { normalizeDatabricksEdition };
+
 export const CODE_EDITOR_GUIDELINE =
   'The code editor in this web portal does not support runtime execution. You are encouraged to set up **Databricks Free Edition** to run and test your SQL/PySpark code, and only paste your confirmed code into this web portal.';
 
 const GUIDELINES_HEADING_RE =
   /\b(guideline|guidelines|instruction|instructions|expectation|expectations|note|notes|rule|rules)\b/i;
-
-/**
- * Replaces legacy "Databricks Community Edition" wording (any casing / inline whitespace)
- * with "Databricks Free Edition".
- */
-export function normalizeDatabricksEdition(text: string): string {
-  return text.replace(/\bDatabricks\s+Community\s+Edition\b/gi, 'Databricks Free Edition');
-}
 
 /**
  * Appends the Databricks Free Edition / no-runtime code editor guideline to an assessment's

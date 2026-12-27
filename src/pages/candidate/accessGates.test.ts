@@ -43,7 +43,7 @@ vi.mock('../../lib/supabase', () => ({
 }));
 
 import { RequireAdmin, RequireCandidate } from '../../App';
-import ScheduledGate from './ScheduledGate';
+import ScheduledGatePage from './ScheduledGatePage';
 import WelcomePage from './WelcomePage';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -209,7 +209,7 @@ describe('Candidate access gates, ScheduledGate, and WelcomePage download', () =
       .mockResolvedValueOnce({ data: null, error: { message: 'Network offline' } })
       .mockResolvedValueOnce({ data: 0, error: null });
 
-    const view = renderInRouter(createElement(ScheduledGate, { onUnlocked }));
+    const view = renderInRouter(createElement(ScheduledGatePage, { onUnlocked }));
     try {
       await act(async () => {
         await Promise.resolve();

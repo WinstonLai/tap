@@ -142,7 +142,7 @@ function collectSourceFiles(dir: string): string[] {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       out.push(...collectSourceFiles(full));
-    } else if (/\.(ts|tsx)$/.test(entry.name) && !entry.name.endsWith('.test.ts')) {
+    } else if (/\.(ts|tsx)$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
       out.push(full);
     }
   }
@@ -331,8 +331,9 @@ describe('UI theme isolation and WCAG AA contrast checks', () => {
     expect(viewerSrc).not.toContain('onChange=');
     expect(viewerSrc).toContain('Exit full screen');
 
-    const reviewSrc = readFileSync(resolve('src/pages/admin/ReviewPage.tsx'), 'utf8');
+    const reviewSrc = readFileSync(resolve('src/pages/admin/CandidateReviewPage.tsx'), 'utf8');
     expect(reviewSrc).toContain('DiagramViewerModal');
-    expect(reviewSrc).toContain('Full screen');
+    const reviewCardSrc = readFileSync(resolve('src/pages/admin/components/ReviewQuestionCard.tsx'), 'utf8');
+    expect(reviewCardSrc).toContain('Full screen');
   });
 });

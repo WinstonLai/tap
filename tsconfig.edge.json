@@ -5,7 +5,10 @@
   },
   "include": [
     "types/deno-edge.d.ts",
-    "supabase/functions/_shared/edgeAdmin.ts",
+    "supabase/functions/_shared/serveAdminJson.ts",
+    "supabase/functions/_shared/cors.ts",
+    "supabase/functions/_shared/zipArchive.ts",
+    "supabase/functions/_shared/candidates",
     "supabase/functions/_shared/ai",
     "supabase/functions/admin-candidates",
     "supabase/functions/ai-generate-assessment"

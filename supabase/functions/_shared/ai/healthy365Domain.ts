@@ -417,8 +417,20 @@ export const DATASET_USER_COUNT_MAX = 500;
 export const DATASET_DAYS_MIN = 14;
 export const DATASET_DAYS_MAX = 45;
 
+export const DATA_BUCKET = 'assessment-data';
+
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const AI_PROVIDERS = ['gemini', 'openai', 'anthropic'] as const;
+
+/** Replaces legacy "Databricks Community Edition" wording (any casing / inline whitespace) with "Databricks Free Edition". */
+export function normalizeDatabricksEdition(text: string): string {
+  return text.replace(/\bDatabricks\s+Community\s+Edition\b/gi, 'Databricks Free Edition');
+}
+
+/** Generates a 4-digit default seed (1000–9998) for variation & synthetic data runs. */
+export function randomVariationSeed(): number {
+  return Math.floor(1000 + Math.random() * 8999);
+}
 
 export function isAiProviderName(value: string): value is AiProviderName {
   return (AI_PROVIDERS as readonly string[]).includes(value);

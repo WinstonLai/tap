@@ -5,8 +5,8 @@
 //   delete          { candidate_id }                                                          -> { ok }
 //   ping            {}                                                                        -> { ok }
 // Deploy: supabase functions deploy admin-candidates
-import { handleAdminCandidatesAction } from '../_shared/ai/adminCandidatesCore.ts';
-import { serveAdminJson } from '../_shared/edgeAdmin.ts';
+import { handleAdminCandidatesAction } from '../_shared/candidates/adminCandidatesHandler.ts';
+import { serveAdminJson } from '../_shared/serveAdminJson.ts';
 
 serveAdminJson('admin-candidates', async ({ admin, userId, body, json }) => {
   try {

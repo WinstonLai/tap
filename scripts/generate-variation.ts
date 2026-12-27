@@ -14,6 +14,7 @@ import {
   isAiProviderName,
   isHealthy365ModuleId,
   normalizeDifficulty,
+  randomVariationSeed,
   slugify,
   VARIATION_PRESETS,
   type AiProviderName,
@@ -24,16 +25,16 @@ import {
   callLlmJson,
   extractJsonObject,
   resolveProviderModel,
-} from '../supabase/functions/_shared/ai/llmProviders.ts';
+} from '../supabase/functions/_shared/ai/llmClient.ts';
 import {
   ASSESSMENT_JSON_SCHEMA,
   buildRepairPrompt,
   buildVariationPrompt,
   SYSTEM_PROMPT,
-} from '../supabase/functions/_shared/ai/promptBuilder.ts';
-import { normalizeGeneratedPayload, validateGeneratedAssessment } from '../supabase/functions/_shared/ai/validator.ts';
-import { synthesizeHealthy365Dataset } from '../supabase/functions/_shared/ai/healthy365DataGen.ts';
-import { buildZip } from '../supabase/functions/_shared/ai/zipBuilder.ts';
+} from '../supabase/functions/_shared/ai/assessmentPrompts.ts';
+import { normalizeGeneratedPayload, validateGeneratedAssessment } from '../supabase/functions/_shared/ai/assessmentValidator.ts';
+import { synthesizeHealthy365Dataset } from '../supabase/functions/_shared/ai/healthy365DataGenerator.ts';
+import { buildZip } from '../supabase/functions/_shared/zipArchive.ts';
 import { buildMockVariationPayload } from '../supabase/functions/_shared/ai/mockVariation.ts';
 
 function loadEnvCli() {
@@ -149,7 +150,7 @@ Options:
     }
     seed = parsedSeed;
   } else {
-    seed = Math.floor(1000 + Math.random() * 8999);
+    seed = randomVariationSeed();
   }
   const dryRunMock = Boolean(args['dry-run-mock']);
   const allowInvalid = Boolean(args['allow-invalid']);

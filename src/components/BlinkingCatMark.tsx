@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { SquircleTileDefs, SquircleTileRects } from './icons';
+import { SquircleTileDefs, SquircleTileRects } from './BrandSquircleTile';
 
 export default function BlinkingCatMark({
   className = 'h-14 w-14',

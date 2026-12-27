@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
-import { synthesizeHealthy365Dataset } from './healthy365DataGen';
+import { synthesizeHealthy365Dataset } from './healthy365DataGenerator';
 import {
   checkRegexSafety,
   compileSafeRegex,
@@ -9,10 +9,10 @@ import {
   normalizeRubricItems,
   validateGeneratedAssessment,
   validateQuestion,
-} from './validator';
+} from './assessmentValidator';
 import { isHealthy365ModuleId } from './healthy365Domain';
 import { buildMockVariationPayload } from './mockVariation';
-import { buildZip } from './zipBuilder';
+import { buildZip } from '../zipArchive';
 import {
   callLlmJson,
   DEFAULT_MODELS,
@@ -21,8 +21,8 @@ import {
   LlmTimeoutError,
   redactSecrets,
   resolveProviderModel,
-} from './llmProviders';
-import { ASSESSMENT_JSON_SCHEMA, buildMarkBlueprint, buildVariationPrompt } from './promptBuilder';
+} from './llmClient';
+import { ASSESSMENT_JSON_SCHEMA, buildMarkBlueprint, buildVariationPrompt } from './assessmentPrompts';
 
 describe('Healthy 365 AI & Synthetic Data Engine', () => {
   it('validates the mock Healthy 365 variation at 100 marks with all self-checks passing', () => {

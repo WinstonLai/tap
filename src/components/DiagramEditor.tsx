@@ -1,32 +1,32 @@
-import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { convertToExcalidrawElements, Excalidraw } from '@excalidraw/excalidraw';
 import type { LibraryItems } from '@excalidraw/excalidraw/types';
 import '@excalidraw/excalidraw/index.css';
 import type { DiagramScene } from '../lib/types';
-import { configureExcalidrawAssets, useExcalidrawMount } from '../lib/excalidrawAssets';
-import { sanitizeDiagramScene } from '../lib/diagramScene';
-import { formatByteSize, MAX_DIAGRAM_SCENE_BYTES, measureDiagramBytes } from '../lib/answerLimits';
-import { registerDiagramFlusher } from '../lib/diagramFlush';
-import { useTheme } from '../lib/theme';
+import { formatByteSize, MAX_DIAGRAM_SCENE_BYTES, measureDiagramBytes } from '../lib/autosave/answerLimits';
+import { registerDiagramFlusher } from '../lib/diagram/diagramFlush';
+import { sanitizeDiagramScene } from '../lib/diagram/diagramScene';
 import {
   bindArrowToSceneTables,
   buildCrowFootArrowSkeleton,
   buildDefaultErdLibrarySkeletons,
   buildErdTableSkeletons,
   CROWFOOT_PRESETS,
-  defaultColumnsForKind,
   findNextTablePosition,
   listCanvasErdTables,
-  parseColumnsText,
   shouldEscapeExitDiagramFullscreen,
   type CanvasErdTable,
   type CrowFootCardinality,
-  type ErdColumn,
-  type ErdKeyKind,
   type ErdTableKind,
-} from '../lib/erdShapes';
+  type ErdTableSpec,
+} from '../lib/diagram/erdShapes';
+import { configureExcalidrawAssets, useExcalidrawMount } from '../lib/diagram/excalidrawAssets';
+import { useTheme } from '../lib/theme';
+import CrowFootGlyph from './diagram/CrowFootGlyph';
+import ErdRelationshipModal from './diagram/ErdRelationshipModal';
+import ErdTableBuilderModal from './diagram/ErdTableBuilderModal';
 import { MaximizeIcon, MinimizeIcon } from './icons';
-import { Button, Modal } from './ui';
+import { Button } from './ui';
 
 configureExcalidrawAssets();
 
@@ -36,45 +36,6 @@ export interface DiagramEditorProps {
   saveError?: string | null;
   isPermanentError?: boolean;
   onSaveDiagram: (scene: DiagramScene) => void;
-}
-
-function CrowFootGlyph({ id }: { id: CrowFootCardinality }) {
-  return (
-    <svg width="34" height="14" viewBox="0 0 34 14" fill="none" aria-hidden="true" className="shrink-0">
-      <line x1="2" y1="7" x2="32" y2="7" stroke="currentColor" strokeWidth="1.5" />
-      {/* Left end */}
-      {id === 'many_to_many' ? (
-        <>
-          <line x1="2" y1="3" x2="9" y2="7" stroke="currentColor" strokeWidth="1.5" />
-          <line x1="2" y1="11" x2="9" y2="7" stroke="currentColor" strokeWidth="1.5" />
-        </>
-      ) : (
-        <line x1="6" y1="3" x2="6" y2="11" stroke="currentColor" strokeWidth="1.5" />
-      )}
-      {/* Right end */}
-      {id === 'one_to_one' && <line x1="28" y1="3" x2="28" y2="11" stroke="currentColor" strokeWidth="1.5" />}
-      {id === 'one_to_many' && (
-        <>
-          <line x1="24" y1="3" x2="24" y2="11" stroke="currentColor" strokeWidth="1.5" />
-          <line x1="32" y1="3" x2="25" y2="7" stroke="currentColor" strokeWidth="1.5" />
-          <line x1="32" y1="11" x2="25" y2="7" stroke="currentColor" strokeWidth="1.5" />
-        </>
-      )}
-      {id === 'zero_or_many' && (
-        <>
-          <circle cx="22.5" cy="7" r="2.2" fill="var(--color-surface)" stroke="currentColor" strokeWidth="1.4" />
-          <line x1="32" y1="3" x2="25" y2="7" stroke="currentColor" strokeWidth="1.5" />
-          <line x1="32" y1="11" x2="25" y2="7" stroke="currentColor" strokeWidth="1.5" />
-        </>
-      )}
-      {id === 'many_to_many' && (
-        <>
-          <line x1="32" y1="3" x2="25" y2="7" stroke="currentColor" strokeWidth="1.5" />
-          <line x1="32" y1="11" x2="25" y2="7" stroke="currentColor" strokeWidth="1.5" />
-        </>
-      )}
-    </svg>
-  );
 }
 
 function fingerprintRawOnChange(
@@ -103,7 +64,11 @@ function hasPendingImageElements(
     if (!raw || typeof raw !== 'object' || raw.isDeleted) continue;
     if (raw.type !== 'image') continue;
     if (raw.status === 'pending') return true;
-    if (typeof raw.fileId === 'string' && raw.fileId && (!files || !Object.prototype.hasOwnProperty.call(files, raw.fileId))) {
+    if (
+      typeof raw.fileId === 'string' &&
+      raw.fileId &&
+      (!files || !Object.prototype.hasOwnProperty.call(files, raw.fileId))
+    ) {
       return true;
     }
   }
@@ -135,20 +100,12 @@ function DiagramEditor({ initialScene, disabled, saveError, isPermanentError, on
     listCanvasErdTables(initialScene?.elements ?? []),
   );
 
-  // Table Builder modal state
+  // Modal state
   const [tableModalOpen, setTableModalOpen] = useState(false);
-  const [tableKind, setTableKind] = useState<ErdTableKind>('entity');
-  const [tableName, setTableName] = useState('');
-  const [columns, setColumns] = useState<ErdColumn[]>(() => defaultColumnsForKind('entity'));
-  const [bulkMode, setBulkMode] = useState(false);
-  const [bulkText, setBulkText] = useState('');
-
-  // Link Tables modal state
+  const [tableModalKind, setTableModalKind] = useState<ErdTableKind>('entity');
+  const [tableModalNonce, setTableModalNonce] = useState(0);
   const [linkModalOpen, setLinkModalOpen] = useState(false);
-  const [fromTableId, setFromTableId] = useState('');
-  const [toTableId, setToTableId] = useState('');
-  const [linkCardinality, setLinkCardinality] = useState<CrowFootCardinality>('one_to_many');
-  const [linkLabel, setLinkLabel] = useState('1:N');
+  const [linkModalNonce, setLinkModalNonce] = useState(0);
 
   const defaultLibraryItems = useMemo<LibraryItems>(() => {
     try {
@@ -179,19 +136,19 @@ function DiagramEditor({ initialScene, disabled, saveError, isPermanentError, on
     initialScene ? fingerprintRawOnChange(initialScene.elements, initialScene.appState, initialScene.files) : '',
   );
 
+  const commitLatest = () => {
+    if (!dirtyRef.current || !latestSceneRef.current) return;
+    dirtyRef.current = false;
+    onSaveRef.current(latestSceneRef.current);
+  };
+
   const scheduleCommit = (delayMs = 1200) => {
     dirtyRef.current = true;
     if (timerRef.current) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
-      void commitLatest();
+      commitLatest();
     }, delayMs);
-  };
-
-  const commitLatest = () => {
-    if (!dirtyRef.current || !latestSceneRef.current) return;
-    dirtyRef.current = false;
-    onSaveRef.current(latestSceneRef.current);
   };
 
   useEffect(() => {
@@ -216,49 +173,18 @@ function DiagramEditor({ initialScene, disabled, saveError, isPermanentError, on
   }, []);
 
   const openTableModal = (kind: ErdTableKind) => {
-    setTableKind(kind);
-    setTableName(kind === 'fact' ? 'fact_daily_activity' : kind === 'dimension' ? 'dim_user' : 'users');
-    setColumns(defaultColumnsForKind(kind));
-    setBulkMode(false);
-    setBulkText('');
+    setTableModalKind(kind);
+    setTableModalNonce((n) => n + 1);
     setTableModalOpen(true);
   };
 
-  const switchTableKind = (kind: ErdTableKind) => {
-    setTableKind(kind);
-    if (!tableName.trim() || ['users', 'fact_daily_activity', 'dim_user'].includes(tableName.trim())) {
-      setTableName(kind === 'fact' ? 'fact_daily_activity' : kind === 'dimension' ? 'dim_user' : 'users');
-    }
-  };
-
-  const toggleBulkMode = () => {
-    if (!bulkMode) {
-      setBulkText(
-        columns
-          .filter((c) => c.name.trim())
-          .map((c) => [c.key, c.name, c.type].filter(Boolean).join(' '))
-          .join('\n'),
-      );
-      setBulkMode(true);
-    } else {
-      const parsed = parseColumnsText(bulkText);
-      if (parsed.length) setColumns(parsed);
-      setBulkMode(false);
-    }
-  };
-
-  const handleInsertTable = (e: FormEvent) => {
-    e.preventDefault();
+  const handleInsertTable = (spec: ErdTableSpec) => {
     const api = apiRef.current;
     if (!api || disabled) return;
 
-    const finalCols = bulkMode ? parseColumnsText(bulkText) : columns.filter((c) => c.name.trim().length > 0);
     const existing = api.getSceneElements();
     const pos = findNextTablePosition(existing as unknown as readonly Record<string, unknown>[]);
-    const built = buildErdTableSkeletons(
-      { name: tableName.trim() || 'new_table', kind: tableKind, columns: finalCols },
-      pos,
-    );
+    const built = buildErdTableSkeletons(spec, pos);
     const converted = convertToExcalidrawElements(built.skeletons, { regenerateIds: false });
     const nextElements = [...existing, ...converted];
 
@@ -303,17 +229,21 @@ function DiagramEditor({ initialScene, disabled, saveError, isPermanentError, on
       ? listCanvasErdTables(api.getSceneElements() as unknown as readonly Record<string, unknown>[])
       : canvasTables;
     setCanvasTables(latestTables);
-    if (latestTables.length >= 2) {
-      setFromTableId(latestTables[0].id);
-      setToTableId(latestTables[1].id);
-    }
-    setLinkCardinality('one_to_many');
-    setLinkLabel('1:N');
+    setLinkModalNonce((n) => n + 1);
     setLinkModalOpen(true);
   };
 
-  const handleInsertRelationship = (e: FormEvent) => {
-    e.preventDefault();
+  const handleInsertRelationship = ({
+    fromTableId,
+    toTableId,
+    cardinality,
+    label,
+  }: {
+    fromTableId: string;
+    toTableId: string;
+    cardinality: CrowFootCardinality;
+    label: string;
+  }) => {
     const api = apiRef.current;
     if (!api || disabled) return;
 
@@ -326,8 +256,8 @@ function DiagramEditor({ initialScene, disabled, saveError, isPermanentError, on
     const arrowSkeleton = buildCrowFootArrowSkeleton({
       from: fromTable,
       to: toTable,
-      cardinality: linkCardinality,
-      label: linkLabel,
+      cardinality,
+      label,
     });
     const convertedArrow = convertToExcalidrawElements([arrowSkeleton], { regenerateIds: false });
     const nextElements = bindArrowToSceneTables(
@@ -412,7 +342,7 @@ function DiagramEditor({ initialScene, disabled, saveError, isPermanentError, on
       apiRef.current?.refresh();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activeCardinality, isFullscreen, linkModalOpen, tableModalOpen]);
+  }, [activeCardinality, apiRef, isFullscreen, linkModalOpen, tableModalOpen]);
 
   const activePreset = activeCardinality ? CROWFOOT_PRESETS.find((p) => p.id === activeCardinality) : null;
   const isOverSizeLimit = sceneBytes > MAX_DIAGRAM_SCENE_BYTES;
@@ -592,7 +522,8 @@ function DiagramEditor({ initialScene, disabled, saveError, isPermanentError, on
               const nextScene = sanitizeDiagramScene(rawElements, rawAppState, rawFiles);
               const detected = listCanvasErdTables(nextScene.elements);
               setCanvasTables((prev) =>
-                prev.length === detected.length && prev.every((t, i) => t.id === detected[i]?.id && t.name === detected[i]?.name)
+                prev.length === detected.length &&
+                prev.every((t, i) => t.id === detected[i]?.id && t.name === detected[i]?.name)
                   ? prev
                   : detected,
               );
@@ -617,224 +548,21 @@ function DiagramEditor({ initialScene, disabled, saveError, isPermanentError, on
         </div>
       </div>
 
-      {/* Add ERD / Star Schema Table Modal */}
-      <Modal
+      <ErdTableBuilderModal
         open={tableModalOpen}
-        title="Add ERD / Star Schema Table"
+        initialKind={tableModalKind}
+        openNonce={tableModalNonce}
         onClose={() => setTableModalOpen(false)}
-        maxWidth="max-w-xl"
-      >
-        <form onSubmit={handleInsertTable} className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs font-medium text-slate-700">Table Role</label>
-              <select
-                value={tableKind}
-                onChange={(e) => switchTableKind(e.target.value as ErdTableKind)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-surface px-3 py-2 text-sm text-slate-800"
-              >
-                <option value="entity">Entity Table (Operational ERD)</option>
-                <option value="fact">Fact Table (Star Schema)</option>
-                <option value="dimension">Dimension Table (Star Schema)</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700">Table Name</label>
-              <input
-                type="text"
-                required
-                value={tableName}
-                onChange={(e) => setTableName(e.target.value)}
-                placeholder="e.g. users, fact_daily_activity, dim_user"
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-surface px-3 py-2 font-mono text-sm text-slate-800"
-              />
-            </div>
-          </div>
+        onInsertTable={handleInsertTable}
+      />
 
-          <div>
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-medium text-slate-700">Columns (PK / FK / Attributes)</span>
-              <button
-                type="button"
-                onClick={toggleBulkMode}
-                className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
-              >
-                {bulkMode ? 'Switch to row editor' : 'Quick paste (one per line)'}
-              </button>
-            </div>
-
-            {bulkMode ? (
-              <div className="space-y-1.5">
-                <textarea
-                  rows={6}
-                  value={bulkText}
-                  onChange={(e) => setBulkText(e.target.value)}
-                  placeholder={'PK user_id VARCHAR\nFK device_id VARCHAR\nstep_count INT\nactivity_date DATE'}
-                  className="w-full rounded-lg border border-slate-300 bg-surface p-2.5 font-mono text-xs text-slate-800"
-                />
-                <p className="text-xs text-slate-500">
-                  Format: optional <code>PK</code> / <code>FK</code> / <code>PK, FK</code>, column name, and optional data
-                  type.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {columns.map((col, idx) => (
-                  <div key={idx} className="grid grid-cols-[92px_1fr_110px_32px] gap-1.5">
-                    <select
-                      aria-label={`Key for column ${idx + 1}`}
-                      value={col.key ?? ''}
-                      onChange={(e) =>
-                        setColumns((prev) =>
-                          prev.map((c, i) => (i === idx ? { ...c, key: e.target.value as ErdKeyKind } : c)),
-                        )
-                      }
-                      className="rounded-md border border-slate-300 bg-surface px-2 py-1.5 font-mono text-xs text-slate-800"
-                    >
-                      <option value="">—</option>
-                      <option value="PK">PK</option>
-                      <option value="FK">FK</option>
-                      <option value="PK, FK">PK, FK</option>
-                    </select>
-                    <input
-                      type="text"
-                      value={col.name}
-                      onChange={(e) =>
-                        setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, name: e.target.value } : c)))
-                      }
-                      placeholder="column_name"
-                      className="rounded-md border border-slate-300 bg-surface px-2.5 py-1.5 font-mono text-xs text-slate-800"
-                    />
-                    <input
-                      type="text"
-                      value={col.type ?? ''}
-                      onChange={(e) =>
-                        setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, type: e.target.value } : c)))
-                      }
-                      placeholder="VARCHAR"
-                      className="rounded-md border border-slate-300 bg-surface px-2.5 py-1.5 font-mono text-xs text-slate-800"
-                    />
-                    <button
-                      type="button"
-                      aria-label="Remove column"
-                      onClick={() => setColumns((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))}
-                      className="rounded-md border border-slate-200 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setColumns((prev) => [...prev, { key: '', name: '', type: 'VARCHAR' }])}
-                >
-                  + Add column
-                </Button>
-              </div>
-            )}
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setTableModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit">Insert Table onto Canvas</Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Link Two Tables with Crow's Foot Notation Modal */}
-      <Modal
+      <ErdRelationshipModal
         open={linkModalOpen}
-        title="Connect Tables with Crow's Foot Notation"
+        tables={canvasTables}
+        openNonce={linkModalNonce}
         onClose={() => setLinkModalOpen(false)}
-        maxWidth="max-w-md"
-      >
-        <form onSubmit={handleInsertRelationship} className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs font-medium text-slate-700">From Table (Start)</label>
-              <select
-                value={fromTableId}
-                onChange={(e) => setFromTableId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-surface px-2.5 py-2 font-mono text-xs text-slate-800"
-              >
-                {canvasTables.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700">To Table (End)</label>
-              <select
-                value={toTableId}
-                onChange={(e) => setToTableId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-surface px-2.5 py-2 font-mono text-xs text-slate-800"
-              >
-                {canvasTables.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700">Cardinality (Crow&apos;s Foot)</label>
-            <div className="mt-1.5 grid grid-cols-2 gap-2">
-              {CROWFOOT_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => {
-                    setLinkCardinality(preset.id);
-                    if (!linkLabel.trim() || ['1:1', '1:N', '1:0..N', 'M:N'].includes(linkLabel.trim())) {
-                      setLinkLabel(preset.defaultText);
-                    }
-                  }}
-                  className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition ${
-                    linkCardinality === preset.id
-                      ? 'border-emerald-700 bg-emerald-50 text-emerald-800 dark:text-emerald-300'
-                      : 'border-slate-300 bg-surface text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <CrowFootGlyph id={preset.id} />
-                  <span className="font-medium">{preset.shortLabel}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700">Relationship Label (optional)</label>
-            <input
-              type="text"
-              value={linkLabel}
-              onChange={(e) => setLinkLabel(e.target.value)}
-              placeholder="e.g. 1:N (user_id)"
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-surface px-3 py-2 text-sm text-slate-800"
-            />
-          </div>
-
-          {fromTableId && fromTableId === toTableId && (
-            <p className="text-xs text-rose-700 dark:text-rose-400">Choose two different tables to connect.</p>
-          )}
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setLinkModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={!fromTableId || !toTableId || fromTableId === toTableId}>
-              Insert Relationship
-            </Button>
-          </div>
-        </form>
-      </Modal>
+        onInsertRelationship={handleInsertRelationship}
+      />
     </div>
   );
 }

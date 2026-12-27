@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
+import { DATA_BUCKET } from '../../supabase/functions/_shared/ai/healthy365Domain';
 
-export const DATA_BUCKET = 'assessment-data';
+export { DATA_BUCKET };
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;

@@ -16,6 +16,15 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "scripts/generate-variation.ts", "vite.config.ts", "csp.ts", "excalidrawFonts.ts", "supabase/functions/_shared/ai"],
+  "include": [
+    "src",
+    "scripts/generate-variation.ts",
+    "vite.config.ts",
+    "vite-plugins",
+    "supabase/functions/_shared/cors.ts",
+    "supabase/functions/_shared/zipArchive.ts",
+    "supabase/functions/_shared/candidates",
+    "supabase/functions/_shared/ai"
+  ],
   "exclude": ["**/*.test.ts", "**/*.test.tsx", "supabase/functions/admin-candidates", "supabase/functions/ai-generate-assessment"]
 }

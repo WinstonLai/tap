@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { DATA_BUCKET, errorMessage, supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/auth';
 import { formatDateTimeSgt, formatDuration } from '../../lib/format';
-import { waitForPendingTimerPause } from '../../lib/timerSync';
+import { waitForPendingTimerPause } from '../../lib/autosave/timerSync';
 import { withCodeEditorGuideline } from '../../lib/candidateInstructions';
 import type { Assessment, Question } from '../../lib/types';
 import { Alert, Badge, Button, Markdown, Spinner } from '../../components/ui';
