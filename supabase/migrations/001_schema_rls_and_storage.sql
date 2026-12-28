@@ -1,4 +1,7 @@
--- Healthy 365 Tech Assessment Portal — Multi-Variation Schema, RLS, RPCs & Storage Policies.
+-- Healthy 365 Tech Assessment Portal — 001: Schema, RLS & Storage Policies.
+-- Creates enums, tables, indexes, slug format validation, RLS helper predicates
+-- (with anon/PUBLIC execute revoked), row-level security policies, table grants,
+-- and the private `assessment-data` Storage bucket & policies.
 -- Idempotent: safe to re-run in the Supabase SQL Editor.
 
 -- ---------------------------------------------------------------------------
@@ -41,6 +44,14 @@ create table if not exists public.assessments (
   created_at        timestamptz not null default now(),
   updated_at        timestamptz not null default now()
 );
+
+-- Enforce safe slug characters on public.assessments (prevents path traversal in storage object paths)
+do $$ begin
+  alter table public.assessments drop constraint if exists assessments_slug_format;
+  alter table public.assessments add constraint assessments_slug_format check (
+    slug ~ '^[a-z0-9][a-z0-9_-]{0,120}$'
+  ) not valid;
+end $$;
 
 -- Admin-only AI generation logs & ground-truth data anomaly manifest (NEVER readable by candidates)
 create table if not exists public.assessment_generation_logs (
@@ -99,17 +110,22 @@ create table if not exists public.answers (
   assessment_id   uuid not null,
   question_id     text not null,
   rich_text_json  jsonb,
-  rich_text_html  text,
-  rich_text_plain text,
+  rich_text_html  text,                           -- deprecated; stripped to NULL by trigger in 003
+  rich_text_plain text,                           -- deprecated; stripped to NULL by trigger in 003
   code            text,
   code_language   text not null default 'sql' check (code_language in ('sql', 'pyspark')),
   diagram_scene   jsonb,
-  diagram_png     text,                           -- data:image/png;base64,... snapshot for review/export
+  diagram_png     text,                           -- deprecated; stripped to NULL by trigger in 003
+  created_at      timestamptz,                    -- server-stamped on INSERT by trigger in 003 (NULL for legacy rows)
   updated_at      timestamptz not null default now(),
   primary key (candidate_id, question_id),
   foreign key (candidate_id, assessment_id) references public.candidates (id, assessment_id) on delete cascade,
   foreign key (assessment_id, question_id) references public.questions (assessment_id, id) on delete cascade
 );
+
+-- Idempotent upgrade path for existing databases created before answers.created_at was added
+alter table public.answers
+  add column if not exists created_at timestamptz;
 
 -- Admin-only: model answers and keyword rubric per variation
 create table if not exists public.answer_key (
@@ -175,6 +191,18 @@ create or replace function public.candidate_can_edit() returns boolean
 language sql stable security definer set search_path = public as $$
   select public.candidate_has_access();
 $$;
+
+-- Restrict direct RPC execution of internal RLS helper predicates from anon/PUBLIC
+-- while keeping authenticated execute grants required by RLS policy evaluation.
+revoke all on function public.is_admin()                from public, anon;
+revoke all on function public.candidate_assessment_id() from public, anon;
+revoke all on function public.candidate_has_access()    from public, anon;
+revoke all on function public.candidate_can_edit()      from public, anon;
+
+grant execute on function public.is_admin()                to authenticated;
+grant execute on function public.candidate_assessment_id() to authenticated;
+grant execute on function public.candidate_has_access()    to authenticated;
+grant execute on function public.candidate_can_edit()      to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Row-Level Security
@@ -302,124 +330,6 @@ grant all on
   public.answer_key,
   public.marks
 to service_role;
-
--- ---------------------------------------------------------------------------
--- Active-time tracking & scheduled-start RPCs (server-authoritative)
--- ---------------------------------------------------------------------------
--- Drop legacy 1-arg overload so 1-arg calls unambiguously resolve to the 2-arg default version
-drop function if exists public._bank_active_time(public.candidates);
-
-create or replace function public._bank_active_time(c public.candidates, p_now timestamptz default now()) returns integer
-language plpgsql stable set search_path = public as $$
-declare delta numeric;
-begin
-  if c.last_heartbeat_at is null then return c.active_seconds; end if;
-  delta := extract(epoch from (p_now - c.last_heartbeat_at));
-  -- Ignore sub-second deltas to prevent rapid-call rounding inflation; cap gap at 90s
-  if delta >= 1 and delta <= 90 then
-    return c.active_seconds + round(delta)::integer;
-  end if;
-  return c.active_seconds;
-end $$;
-
-create or replace function public.heartbeat() returns public.candidates
-language plpgsql security definer set search_path = public as $$
-declare c public.candidates;
-begin
-  select * into c from public.candidates where id = auth.uid() for update;
-  if not found then raise exception 'Not a candidate account'; end if;
-  if not c.is_active or now() >= c.access_expires_at then
-    raise exception 'ACCESS_EXPIRED';
-  end if;
-  if c.status = 'submitted' then return c; end if;
-  if not exists (
-    select 1 from public.assessments a
-    where a.id = c.assessment_id and a.status = 'published'
-  ) then
-    raise exception 'ASSESSMENT_UNAVAILABLE';
-  end if;
-  if c.access_starts_at is not null and now() < c.access_starts_at then
-    raise exception 'ACCESS_NOT_STARTED';
-  end if;
-
-  update public.candidates set
-    active_seconds    = public._bank_active_time(c),
-    last_heartbeat_at = now(),
-    started_at        = coalesce(started_at, now()),
-    status            = 'in_progress'
-  where id = c.id
-  returning * into c;
-  return c;
-end $$;
-
-create or replace function public.pause_timer() returns public.candidates
-language plpgsql security definer set search_path = public as $$
-declare
-  c public.candidates;
-  effective_now timestamptz;
-begin
-  select * into c from public.candidates where id = auth.uid() for update;
-  if not found then raise exception 'Not a candidate account'; end if;
-  if c.status = 'submitted' or not c.is_active then return c; end if;
-
-  effective_now := least(now(), c.access_expires_at);
-
-  update public.candidates set
-    active_seconds    = public._bank_active_time(c, effective_now),
-    last_heartbeat_at = null
-  where id = c.id
-  returning * into c;
-  return c;
-end $$;
-
-create or replace function public.submit_assessment() returns public.candidates
-language plpgsql security definer set search_path = public as $$
-declare c public.candidates;
-begin
-  select * into c from public.candidates where id = auth.uid() for update;
-  if not found then raise exception 'Not a candidate account'; end if;
-  if not c.is_active or now() >= c.access_expires_at then
-    raise exception 'ACCESS_EXPIRED';
-  end if;
-  if c.status = 'submitted' then return c; end if;
-  if not exists (
-    select 1 from public.assessments a
-    where a.id = c.assessment_id and a.status = 'published'
-  ) then
-    raise exception 'ASSESSMENT_UNAVAILABLE';
-  end if;
-  if c.access_starts_at is not null and now() < c.access_starts_at then
-    raise exception 'ACCESS_NOT_STARTED';
-  end if;
-
-  update public.candidates set
-    active_seconds    = public._bank_active_time(c),
-    last_heartbeat_at = null,
-    started_at        = coalesce(started_at, now()),
-    status            = 'submitted',
-    submitted_at      = now()
-  where id = c.id
-  returning * into c;
-  return c;
-end $$;
-
-create or replace function public.seconds_until_start() returns integer
-language sql stable security definer set search_path = public as $$
-  select coalesce(
-    (select greatest(0, ceil(extract(epoch from (access_starts_at - now()))))::integer
-       from public.candidates where id = auth.uid()),
-    0);
-$$;
-
-revoke all on function public._bank_active_time(public.candidates, timestamptz) from public, anon;
-revoke all on function public.heartbeat()           from public, anon;
-revoke all on function public.pause_timer()       from public, anon;
-revoke all on function public.submit_assessment() from public, anon;
-revoke all on function public.seconds_until_start() from public, anon;
-grant execute on function public.heartbeat()           to authenticated;
-grant execute on function public.pause_timer()       to authenticated;
-grant execute on function public.submit_assessment() to authenticated;
-grant execute on function public.seconds_until_start() to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Storage: private bucket for variation sample-data ZIPs (per-variation RLS!)

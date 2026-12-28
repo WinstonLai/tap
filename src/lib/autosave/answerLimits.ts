@@ -1,6 +1,6 @@
 import type { Answer, AnswerPatch, DiagramScene } from '../types';
 
-// Exact UTF-8 byte limits mirroring supabase/migrations/002_hardening_triggers.sql.
+// Exact UTF-8 byte limits mirroring supabase/migrations/003_answer_limits_and_integrity_triggers.sql.
 export const MAX_CODE_BYTES = 200_000;
 export const MAX_RICH_TEXT_JSON_BYTES = 2_000_000;
 export const MAX_DIAGRAM_SCENE_BYTES = 15_000_000;
@@ -58,7 +58,7 @@ export function formatByteSize(bytes: number): string {
 
 /**
  * Validates an outgoing answer patch against the exact per-column and per-candidate total
- * storage caps enforced by Postgres (`002_hardening_triggers.sql`).
+ * storage caps enforced by Postgres (`003_answer_limits_and_integrity_triggers.sql`).
  *
  * Returns a user-facing permanent error message if any limit is exceeded, or `null` if valid.
  * Shrinking an answer that is already above the total cap is permitted (matching the DB trigger).

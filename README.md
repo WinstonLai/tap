@@ -42,11 +42,9 @@ Because free GitHub Pages requires a public repository, **no real assessment con
 1. Create a free project at [supabase.com](https://supabase.com).
 2. **Authentication → Sign In / Providers → Email**: keep Email enabled; turn OFF **Allow new users to sign up** and **Confirm email**.
 3. **SQL Editor** — run in order:
-   1. `supabase/migrations/001_init.sql`
-   2. `supabase/migrations/002_hardening_triggers.sql`
-   3. `supabase/migrations/003_audit_hardening.sql`
-   4. `supabase/migrations/004_audit_hardening_v2.sql`
-   5. `supabase/migrations/005_answer_timestamps.sql`
+   1. `supabase/migrations/001_schema_rls_and_storage.sql`
+   2. `supabase/migrations/002_timer_and_submission_rpcs.sql`
+   3. `supabase/migrations/003_answer_limits_and_integrity_triggers.sql`
    *(Optional verification: run `supabase/tests/rls_rpc_smoke.sql` — wrapped in `BEGIN ... ROLLBACK` so no test rows persist.)*
 4. Create your first admin user in **Authentication → Users → Add user** (tick Auto confirm), then run:
    ```sql
@@ -103,7 +101,7 @@ npm run ai:generate -- --cycle "2026-Q3" --preset edsh_points --provider gemini 
 3. Pull requests to `main` run `.github/workflows/ci.yml` (typecheck, tests, and high-severity production audit). Pushing/merging to `main` runs `.github/workflows/deploy.yml` to test, build, and deploy the static frontend to GitHub Pages (SQL migrations and Edge Functions are applied to Supabase manually).
 
 ## Free-Tier Sizing & Security Notes
-- Database cap trigger (`002_hardening_triggers.sql`) limits each candidate to **15 MB** total stored answers (~300 MB worst case for 20 candidates per batch on Supabase's 500 MB free DB). Unused derived columns (`rich_text_html`, `rich_text_plain`, `diagram_png`) are no longer written by the client, are cleared by `003_audit_hardening.sql`, and are stripped server-side on every write by `004_audit_hardening_v2.sql` (which also enforces safe `assessments.slug` formatting and revokes `anon`/`PUBLIC` execute on internal RLS helper predicates).
+- Database cap trigger (`003_answer_limits_and_integrity_triggers.sql`) limits each candidate to **15 MB** total stored answers (~300 MB worst case for 20 candidates per batch on Supabase's 500 MB free DB). Unused derived columns (`rich_text_html`, `rich_text_plain`, `diagram_png`) are no longer written by the client, are cleared on legacy rows, and are stripped server-side on every write by `003_answer_limits_and_integrity_triggers.sql`. `001_schema_rls_and_storage.sql` enforces safe `assessments.slug` formatting and revokes `anon`/`PUBLIC` execute on internal RLS helper predicates.
 - Each variation's `sample_data.zip` is ~100–350 KB in Supabase Storage (1 GB free limit).
 - Remember Supabase pauses free projects after 7 days of inactivity — restore in the dashboard before opening a recruitment round.
 - **Keyword auto-scoring**: When a `code` rubric item has no code submitted, auto-scoring falls back to prose notes so candidates who pasted SQL into notes aren't zeroed out, and flags those hits as **“matched in notes, not code”** in the reviewer UI and Word exports so interviewers can verify and override.

@@ -251,7 +251,7 @@ export function useAutosave(
       }
       pendingRef.current.delete(queueKey);
 
-      // Client-side pre-flight size validation matching 002_hardening_triggers.sql so oversized
+      // Client-side pre-flight size validation matching 003_answer_limits_and_integrity_triggers.sql so oversized
       // answers fail immediately without doomed uploads or gateway-timeout oscillation.
       const ctx = sizeContextRef.current;
       const sizeErr = validatePatchLimits(
