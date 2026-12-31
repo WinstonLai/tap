@@ -13,19 +13,21 @@ const base = {
 
 describe('buildInvitationEmail', () => {
   it('builds the reference subject from the full name and appends cycle when provided', () => {
-    expect(buildInvitationEmail(base).subject).toBe("[Assessment] John Luke Lim Kang's Internship Tech Assessment");
+    expect(buildInvitationEmail(base).subject).toBe("[Assessment] John Luke Lim Kang's Technical Assessment");
     expect(buildInvitationEmail({ ...base, cycleName: '2026-Q3' }).subject).toBe(
-      "[Assessment] John Luke Lim Kang's Internship Tech Assessment (2026-Q3)",
+      "[Assessment] John Luke Lim Kang's Technical Assessment (2026-Q3)",
     );
   });
 
-  it('greets by first name and includes all verbatim reference content plus sample dataset note', () => {
-    const { body } = buildInvitationEmail(base);
-    expect(body.startsWith('Hi John,\n')).toBe(true);
+  it('greets by full name and uses role-neutral wording plus sample dataset note', () => {
+    const { subject, body } = buildInvitationEmail(base);
+    expect(body.startsWith('Hi John Luke Lim Kang,\n')).toBe(true);
     expect(body).toContain(
-      'Thank you for your interest in interning with the Chief Data Officer’s Office, Health Promotion Board.',
+      'Thank you for your interest in joining the Chief Data Officer’s Office, Health Promotion Board.',
     );
-    expect(body).toContain('You are currently shortlisted for an internship with us.');
+    expect(body).toContain('You have been shortlisted for a role with us.');
+    expect(subject).not.toMatch(/\bintern(ship|ing)?\b/i);
+    expect(body).not.toMatch(/\bintern(ship|ing)?\b/i);
     expect(body).toContain('As part of the next step of the selection process, we would require you to:');
     expect(body).toContain('Portal: https://winstonlai.github.io/tap/');
     expect(body).toContain('Email: johnlim.kang@gmail.com');
@@ -75,7 +77,7 @@ describe('buildInvitationEmail', () => {
   it('falls back when there is no name', () => {
     for (const fullName of [null, '', '   ']) {
       const { subject, body } = buildInvitationEmail({ ...base, fullName });
-      expect(subject).toBe('[Assessment] Internship Tech Assessment');
+      expect(subject).toBe('[Assessment] Technical Assessment');
       expect(body.startsWith('Hi candidate,\n')).toBe(true);
     }
   });
@@ -130,9 +132,12 @@ describe('buildInvitationEmail', () => {
       cycleName: '2026-Q3\nExtra',
     });
     expect(subject).toBe(
-      "[Assessment] New login details for John Luke Lim Kang's Internship Tech Assessment (2026-Q3 Extra)",
+      "[Assessment] New login details for John Luke Lim Kang's Technical Assessment (2026-Q3 Extra)",
     );
     expect(subject).not.toMatch(/[\r\n]/);
+    expect(subject).not.toMatch(/\bintern(ship|ing)?\b/i);
+    expect(body.startsWith('Hi John Luke Lim Kang,\n')).toBe(true);
+    expect(body).not.toMatch(/\bintern(ship|ing)?\b/i);
     expect(body).toContain('sign in:\nPortal: ');
     expect(body).toContain('\nEmail: johnlim.kang@gmail.com\nPassword: 5PEw-ZbcL-uG9H\n');
     expect(body).toContain('Assessment: Healthy 365 Injected Header (2026-Q3 Extra)');
