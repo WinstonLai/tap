@@ -19,10 +19,10 @@ export interface InvitationParams {
 
 const stripLineBreaks = (s: string) => s.replace(/[\r\n]+/g, ' ').trim();
 
-/** Subject and body of the invitation email, preserving Tech_Assessment_Portal wording with tap variation/dataset details. */
+/** Subject and body of the candidate invitation and password-reset emails (role-neutral across interns, contract, and full-time positions). */
 export function buildInvitationEmail(p: InvitationParams): { subject: string; body: string } {
   const name = stripLineBreaks(p.fullName ?? '');
-  const firstName = name.split(/\s+/)[0] || 'candidate';
+  const greetingName = name || 'candidate';
   const titleLabel = p.assessmentTitle ? stripLineBreaks(p.assessmentTitle) : '';
   const cycleLabel = p.cycleName ? stripLineBreaks(p.cycleName) : '';
   const cycleSuffix = cycleLabel ? ` (${cycleLabel})` : '';
@@ -47,9 +47,9 @@ export function buildInvitationEmail(p: InvitationParams): { subject: string; bo
 
   if (p.isNew === false) {
     const subject = name
-      ? `[Assessment] New login details for ${name}'s Internship Tech Assessment${cycleSuffix}`
-      : `[Assessment] New login details for the Internship Tech Assessment${cycleSuffix}`;
-    const body = `Hi ${firstName},
+      ? `[Assessment] New login details for ${name}'s Technical Assessment${cycleSuffix}`
+      : `[Assessment] New login details for the Technical Assessment${cycleSuffix}`;
+    const body = `Hi ${greetingName},
 
 Your password for the technical assessment portal has been reset. Please use the details below to sign in:
 ${loginLines}
@@ -65,8 +65,8 @@ Thanks.`;
   }
 
   const subject = name
-    ? `[Assessment] ${name}'s Internship Tech Assessment${cycleSuffix}`
-    : `[Assessment] Internship Tech Assessment${cycleSuffix}`;
+    ? `[Assessment] ${name}'s Technical Assessment${cycleSuffix}`
+    : `[Assessment] Technical Assessment${cycleSuffix}`;
   const within = Number.isNaN(Date.parse(p.accessExpiresAt))
     ? 'the access period'
     : daysPhrase(accessDays(p.accessExpiresAt, startsAt ? new Date(startsAt).getTime() : nowMs));
@@ -77,11 +77,11 @@ Thanks.`;
       ? ''
       : 'Once signed in, please download the Healthy 365 sample dataset (.zip) from the welcome page before starting. ';
 
-  const body = `Hi ${firstName},
+  const body = `Hi ${greetingName},
 
-Thank you for your interest in interning with the Chief Data Officer’s Office, Health Promotion Board.
+Thank you for your interest in joining the Chief Data Officer’s Office, Health Promotion Board.
 
-You are currently shortlisted for an internship with us.
+You have been shortlisted for a role with us.
 
 As part of the next step of the selection process, we would require you to:
 
