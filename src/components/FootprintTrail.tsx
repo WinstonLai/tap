@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 
 export type FootSide = 'left' | 'right';
 export type StepPace = 'walk' | 'run';
+export type FootprintVariant = 'human' | 'cat';
 
 export interface FootprintStep {
   id: number;
@@ -10,6 +11,7 @@ export interface FootprintStep {
   angleDeg: number;
   side: FootSide;
   pace: StepPace;
+  variant: FootprintVariant;
   durationMs: number;
   createdAt: number;
 }
@@ -43,6 +45,7 @@ export function computeNextFootprint(
   curr: PointerSample,
   side: FootSide,
   id: number,
+  variant: FootprintVariant = 'human',
 ): NextFootprintResult {
   const dx = curr.x - prev.x;
   const dy = curr.y - prev.y;
@@ -86,18 +89,46 @@ export function computeNextFootprint(
       angleDeg,
       side,
       pace,
+      variant,
       durationMs: pace === 'run' ? RUN_LIFETIME_MS : WALK_LIFETIME_MS,
       createdAt: curr.time,
     },
   };
 }
 
-export default function FootprintTrail() {
+/**
+ * Left cat paw silhouette in a 26x26 coordinate space (4 toe beans + tri-lobed main pad).
+ * Pass mirrored={true} for the right paw.
+ */
+export function CatPawSilhouette({ mirrored = false }: { mirrored?: boolean }) {
+  return (
+    <g transform={mirrored ? 'translate(26 0) scale(-1 1)' : undefined}>
+      {/* 4 toe beans */}
+      <ellipse cx="4.8" cy="11.2" rx="2.3" ry="3.0" transform="rotate(-24 4.8 11.2)" />
+      <ellipse cx="9.8" cy="6.4" rx="2.45" ry="3.3" transform="rotate(-8 9.8 6.4)" />
+      <ellipse cx="15.8" cy="6.0" rx="2.45" ry="3.3" transform="rotate(7 15.8 6.0)" />
+      <ellipse cx="21.0" cy="10.4" rx="2.3" ry="3.0" transform="rotate(22 21.0 10.4)" />
+      {/* Tri-lobed main paw pad */}
+      <path d="M13 12.4 C15.6 12.4, 17.6 14.0, 18.8 16.4 C19.8 18.4, 19.3 21.4, 17.0 22.0 C15.5 22.4, 14.4 21.4, 13.0 21.4 C11.6 21.4, 10.5 22.4, 9.0 22.0 C6.7 21.4, 6.2 18.4, 7.2 16.4 C8.4 14.0, 10.4 12.4, 13 12.4 Z" />
+    </g>
+  );
+}
+
+export default function FootprintTrail({
+  variant = 'human',
+}: {
+  variant?: FootprintVariant;
+} = {}) {
   const [steps, setSteps] = useState<FootprintStep[]>([]);
   const lastSampleRef = useRef<PointerSample | null>(null);
   const nextSideRef = useRef<FootSide>('left');
   const nextIdRef = useRef(1);
   const pruneTimerRef = useRef<number | null>(null);
+  const variantRef = useRef<FootprintVariant>(variant);
+
+  useEffect(() => {
+    variantRef.current = variant;
+  }, [variant]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -141,7 +172,13 @@ export default function FootprintTrail() {
         return;
       }
 
-      const result = computeNextFootprint(prev, curr, nextSideRef.current, nextIdRef.current);
+      const result = computeNextFootprint(
+        prev,
+        curr,
+        nextSideRef.current,
+        nextIdRef.current,
+        variantRef.current,
+      );
       if (result.action === 'wait') return;
       if (result.action === 'reset') {
         lastSampleRef.current = curr;
@@ -201,30 +238,47 @@ export default function FootprintTrail() {
 
         return (
           <span key={step.id} className="absolute block" style={wrapperStyle}>
-            <svg
-              width="20"
-              height="32"
-              viewBox="0 0 24 38"
-              fill="currentColor"
-              style={svgStyle}
-              className="login-footprint block"
-              data-side={step.side}
-              data-pace={step.pace}
-            >
-              {/* Left foot silhouette; mirrored horizontally for right foot */}
-              <g transform={step.side === 'right' ? 'translate(24 0) scale(-1 1)' : undefined}>
-                {/* 5 toes (big toe on inner right side of left foot) */}
-                <ellipse cx="16.4" cy="5.6" rx="2.65" ry="3.35" transform="rotate(-6 16.4 5.6)" />
-                <ellipse cx="12.1" cy="4.7" rx="1.75" ry="2.55" transform="rotate(-3 12.1 4.7)" />
-                <ellipse cx="8.6" cy="5.7" rx="1.5" ry="2.25" transform="rotate(4 8.6 5.7)" />
-                <ellipse cx="5.7" cy="7.5" rx="1.3" ry="1.95" transform="rotate(10 5.7 7.5)" />
-                <ellipse cx="3.4" cy="10.0" rx="1.1" ry="1.65" transform="rotate(16 3.4 10.0)" />
-                {/* Forefoot & arched midfoot */}
-                <path d="M5.2 12.5 C7.5 10.2, 14.5 9.8, 17.8 12.4 C19.8 14.1, 19.6 17.6, 17.4 19.8 C15.4 21.8, 14.8 23.8, 15.1 25.8 L8.4 26.2 C6.4 22.8, 3.2 16.2, 5.2 12.5 Z" />
-                {/* Rounded heel */}
-                <ellipse cx="11.6" cy="31.5" rx="4.4" ry="5.1" transform="rotate(-4 11.6 31.5)" />
-              </g>
-            </svg>
+            {step.variant === 'cat' ? (
+              <svg
+                width="24"
+                height="24"
+                viewBox="0 0 26 26"
+                fill="currentColor"
+                style={svgStyle}
+                className="login-footprint block"
+                data-side={step.side}
+                data-pace={step.pace}
+                data-variant="cat"
+              >
+                <CatPawSilhouette mirrored={step.side === 'right'} />
+              </svg>
+            ) : (
+              <svg
+                width="20"
+                height="32"
+                viewBox="0 0 24 38"
+                fill="currentColor"
+                style={svgStyle}
+                className="login-footprint block"
+                data-side={step.side}
+                data-pace={step.pace}
+                data-variant="human"
+              >
+                {/* Left foot silhouette; mirrored horizontally for right foot */}
+                <g transform={step.side === 'right' ? 'translate(24 0) scale(-1 1)' : undefined}>
+                  {/* 5 toes (big toe on inner right side of left foot) */}
+                  <ellipse cx="16.4" cy="5.6" rx="2.65" ry="3.35" transform="rotate(-6 16.4 5.6)" />
+                  <ellipse cx="12.1" cy="4.7" rx="1.75" ry="2.55" transform="rotate(-3 12.1 4.7)" />
+                  <ellipse cx="8.6" cy="5.7" rx="1.5" ry="2.25" transform="rotate(4 8.6 5.7)" />
+                  <ellipse cx="5.7" cy="7.5" rx="1.3" ry="1.95" transform="rotate(10 5.7 7.5)" />
+                  <ellipse cx="3.4" cy="10.0" rx="1.1" ry="1.65" transform="rotate(16 3.4 10.0)" />
+                  {/* Forefoot & arched midfoot */}
+                  <path d="M5.2 12.5 C7.5 10.2, 14.5 9.8, 17.8 12.4 C19.8 14.1, 19.6 17.6, 17.4 19.8 C15.4 21.8, 14.8 23.8, 15.1 25.8 L8.4 26.2 C6.4 22.8, 3.2 16.2, 5.2 12.5 Z" />
+                  {/* Rounded heel */}
+                  <ellipse cx="11.6" cy="31.5" rx="4.4" ry="5.1" transform="rotate(-4 11.6 31.5)" />
+                </g>
+              </svg>
+            )}
           </span>
         );
       })}

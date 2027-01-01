@@ -61,6 +61,26 @@ describe('LoginBackdrop animated wellness background', () => {
     expect(css).not.toContain('landing-ecg-flow');
   });
 
+  it('swaps the 10,000 steps ring icon between human footsteps and cat paw based on footprintVariant', () => {
+    const humanHtml = renderToStaticMarkup(
+      createElement(LoginBackdrop, null, createElement('span', null, 'Portal')),
+    );
+    expect(humanHtml).toContain('data-testid="step-ring-icon"');
+    expect(humanHtml).toContain('data-variant="human"');
+    expect(humanHtml).not.toContain('data-variant="cat"');
+
+    const catHtml = renderToStaticMarkup(
+      createElement(
+        LoginBackdrop,
+        { footprintVariant: 'cat' },
+        createElement('span', null, 'Portal'),
+      ),
+    );
+    expect(catHtml).toContain('data-testid="step-ring-icon"');
+    expect(catHtml).toContain('data-variant="cat"');
+    expect(catHtml).toContain('viewBox="0 0 26 26"');
+  });
+
   it('disables landing animations cleanly under prefers-reduced-motion: reduce', () => {
     const css = readFileSync(resolve('src/index.css'), 'utf8');
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');

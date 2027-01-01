@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import LoginPage from './LoginPage';
 
 // Tell React we are inside an act()-enabled test environment.
@@ -24,6 +24,7 @@ describe('LoginPage brand icon Easter egg', () => {
       root.unmount();
     });
     container.remove();
+    vi.restoreAllMocks();
   });
 
   it('flips the landing BrandMark to a smoothly blinking SVG cat on click and flips back on a second click', () => {
@@ -64,6 +65,103 @@ describe('LoginPage brand icon Easter egg', () => {
     expect(card?.getAttribute('data-flipped')).toBe('false');
     expect(container.querySelectorAll('.brand-cat-eye').length).toBe(0);
     expect(container.querySelector('.brand-cat-head')).toBeNull();
+  });
+
+  it('syncs both the cursor footprint trail and the 10,000 steps card icon with the cat Easter egg state', () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn((query: string) => ({
+        matches: query === '(pointer: fine)',
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    let now = 5000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+
+    const dispatchMove = (x: number, y: number) => {
+      const evt = new Event('pointermove') as PointerEvent;
+      Object.defineProperties(evt, {
+        clientX: { value: x },
+        clientY: { value: y },
+        pointerType: { value: 'mouse' },
+      });
+      window.dispatchEvent(evt);
+    };
+
+    try {
+      act(() => {
+        root.render(createElement(LoginPage));
+      });
+
+      const btn = container.querySelector('button[aria-pressed]') as HTMLButtonElement | null;
+      expect(btn).not.toBeNull();
+      expect(
+        container.querySelector('[data-testid="step-ring-icon"]')?.getAttribute('data-variant'),
+      ).toBe('human');
+
+      // Initial state: human footprints
+      act(() => {
+        dispatchMove(100, 300);
+        now += 150;
+        dispatchMove(160, 300);
+      });
+      expect(
+        Array.from(container.querySelectorAll('.login-footprint')).map((el) =>
+          el.getAttribute('data-variant'),
+        ),
+      ).toEqual(['human']);
+
+      // Flip icon to cat -> step ring icon + newly spawned footprints switch to cat
+      act(() => {
+        btn?.click();
+      });
+      expect(
+        container.querySelector('[data-testid="step-ring-icon"]')?.getAttribute('data-variant'),
+      ).toBe('cat');
+
+      act(() => {
+        now += 150;
+        dispatchMove(220, 300);
+      });
+      expect(
+        Array.from(container.querySelectorAll('.login-footprint')).map((el) =>
+          el.getAttribute('data-variant'),
+        ),
+      ).toEqual(['human', 'cat']);
+
+      // Flip back to Healthy 365 icon -> step ring icon + newly spawned footprints switch back to human
+      act(() => {
+        btn?.click();
+      });
+      expect(
+        container.querySelector('[data-testid="step-ring-icon"]')?.getAttribute('data-variant'),
+      ).toBe('human');
+
+      act(() => {
+        now += 150;
+        dispatchMove(280, 300);
+      });
+      expect(
+        Array.from(container.querySelectorAll('.login-footprint')).map((el) =>
+          el.getAttribute('data-variant'),
+        ),
+      ).toEqual(['human', 'cat', 'human']);
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
   });
 
   it('defines smooth blinking cat animations in CSS and respects prefers-reduced-motion', () => {

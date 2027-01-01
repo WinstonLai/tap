@@ -43,7 +43,7 @@ export default function LoginPage() {
   };
 
   return (
-    <LoginBackdrop>
+    <LoginBackdrop footprintVariant={catFlipped ? 'cat' : 'human'}>
       <div className="mb-6 text-center">
         <button
           type="button"
