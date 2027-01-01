@@ -1,4 +1,5 @@
-import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
+import FootprintTrail from './FootprintTrail';
 
 interface SparkSpec {
   left: string;
@@ -35,54 +36,8 @@ const EQ_BARS = [
 ];
 
 export default function LoginBackdrop({ children }: { children: ReactNode }) {
-  const rootRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const el = rootRef.current;
-    if (!el || typeof window === 'undefined' || !window.matchMedia) return;
-
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const finePointer = window.matchMedia('(pointer: fine)').matches;
-    if (reducedMotion || !finePointer) return;
-
-    let rafId = 0;
-    let targetX = 0;
-    let targetY = 0;
-
-    const flush = () => {
-      rafId = 0;
-      el.style.setProperty('--px', targetX.toFixed(3));
-      el.style.setProperty('--py', targetY.toFixed(3));
-    };
-
-    const onMove = (e: PointerEvent) => {
-      const w = window.innerWidth || 1;
-      const h = window.innerHeight || 1;
-      targetX = (e.clientX / w - 0.5) * 2;
-      targetY = (e.clientY / h - 0.5) * 2;
-      if (!rafId) rafId = window.requestAnimationFrame(flush);
-    };
-
-    const onLeave = () => {
-      targetX = 0;
-      targetY = 0;
-      if (!rafId) rafId = window.requestAnimationFrame(flush);
-    };
-
-    window.addEventListener('pointermove', onMove, { passive: true });
-    window.addEventListener('pointerleave', onLeave);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerleave', onLeave);
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
-  }, []);
-
   return (
-    <div
-      ref={rootRef}
-      className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-[#f4fbf8] px-4 py-10 text-slate-900 transition-colors duration-300 dark:bg-[#041114] dark:text-white"
-    >
+    <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-[#f4fbf8] px-4 py-10 text-slate-900 transition-colors duration-300 dark:bg-[#041114] dark:text-white">
       {/* Decorative animated wellness & Gen-Z aura backdrop */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden select-none" aria-hidden="true">
         {/* Base atmospheric radial wash */}
@@ -91,13 +46,8 @@ export default function LoginBackdrop({ children }: { children: ReactNode }) {
         {/* Subtle kinetic telemetry dot-grid */}
         <div className="login-dot-grid absolute inset-0 opacity-75" />
 
-        {/* Liquid aurora mesh blobs (parallax depth -1) */}
-        <div
-          className="absolute inset-0 transition-transform duration-700 ease-out"
-          style={{
-            transform: 'translate3d(calc(var(--px, 0) * -14px), calc(var(--py, 0) * -14px), 0)',
-          }}
-        >
+        {/* Liquid aurora mesh blobs */}
+        <div className="absolute inset-0">
           <div className="login-aurora-a absolute -top-32 -left-24 h-[28rem] w-[28rem] rounded-full bg-emerald-300/35 blur-3xl dark:bg-emerald-400/25" />
           <div
             className="login-aurora-b absolute -top-20 right-[12%] h-[22rem] w-[22rem] rounded-full bg-lime-300/30 blur-3xl dark:bg-lime-400/18"
@@ -114,43 +64,14 @@ export default function LoginBackdrop({ children }: { children: ReactNode }) {
           />
         </div>
 
-        {/* Sweeping heartbeat / active-zone pulse wave & concentric activity rings */}
-        <div
-          className="absolute inset-0 transition-transform duration-500 ease-out"
-          style={{
-            transform: 'translate3d(calc(var(--px, 0) * 6px), calc(var(--py, 0) * 6px), 0)',
-          }}
-        >
+        {/* Distant rotating concentric activity rings */}
+        <div className="absolute inset-0">
           <svg
             className="h-full w-full opacity-90"
             viewBox="0 0 1440 900"
             fill="none"
             preserveAspectRatio="xMidYMid slice"
           >
-            <defs>
-              <linearGradient id="pulse-grad-main" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" style={{ stopColor: 'var(--login-ecg-1)' }} stopOpacity="0" />
-                <stop offset="25%" style={{ stopColor: 'var(--login-ecg-1)' }} stopOpacity="0.85" />
-                <stop offset="55%" style={{ stopColor: 'var(--login-ecg-2)' }} stopOpacity="0.95" />
-                <stop offset="80%" style={{ stopColor: 'var(--login-ecg-3)' }} stopOpacity="0.85" />
-                <stop offset="100%" style={{ stopColor: 'var(--login-ecg-3)' }} stopOpacity="0" />
-              </linearGradient>
-              <linearGradient id="pulse-grad-echo" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" style={{ stopColor: 'var(--login-echo-1)' }} stopOpacity="0" />
-                <stop offset="40%" style={{ stopColor: 'var(--login-echo-1)' }} stopOpacity="0.48" />
-                <stop offset="75%" style={{ stopColor: 'var(--login-echo-2)' }} stopOpacity="0.48" />
-                <stop offset="100%" style={{ stopColor: 'var(--login-echo-2)' }} stopOpacity="0" />
-              </linearGradient>
-              <filter id="neon-glow" x="-10%" y="-40%" width="120%" height="180%">
-                <feGaussianBlur stdDeviation="3.5" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-            </defs>
-
-            {/* Distant rotating movement-ring arcs */}
             <g style={{ opacity: 'var(--login-ring-opacity)' }}>
               <circle
                 cx="140"
@@ -189,35 +110,6 @@ export default function LoginBackdrop({ children }: { children: ReactNode }) {
                 className="login-spin-slow"
               />
             </g>
-
-            {/* Subtle static heartbeat baseline */}
-            <path
-              d="M -40 520 L 210 520 L 245 495 L 272 548 L 302 435 L 330 578 L 358 490 L 385 520 L 660 520 L 692 500 L 716 544 L 742 448 L 768 568 L 796 496 L 824 520 L 1110 520 L 1144 494 L 1170 550 L 1200 438 L 1228 574 L 1256 492 L 1284 520 L 1480 520"
-              stroke="var(--login-ecg-base)"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-
-            {/* Animated glowing ECG pulse */}
-            <path
-              d="M -40 520 L 210 520 L 245 495 L 272 548 L 302 435 L 330 578 L 358 490 L 385 520 L 660 520 L 692 500 L 716 544 L 742 448 L 768 568 L 796 496 L 824 520 L 1110 520 L 1144 494 L 1170 550 L 1200 438 L 1228 574 L 1256 492 L 1284 520 L 1480 520"
-              stroke="url(#pulse-grad-main)"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              filter="url(#neon-glow)"
-              className="login-ecg-flow"
-            />
-
-            {/* Secondary flowing pace/recovery sine ribbon */}
-            <path
-              d="M -40 340 C 180 280, 320 400, 560 340 C 800 280, 960 400, 1200 330 C 1320 295, 1400 325, 1480 340"
-              stroke="url(#pulse-grad-echo)"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-              className="login-ecg-flow-slow"
-            />
           </svg>
         </div>
 
@@ -256,13 +148,8 @@ export default function LoginBackdrop({ children }: { children: ReactNode }) {
           })}
         </div>
 
-        {/* Floating glassmorphic wellness cards (parallax depth +1) */}
-        <div
-          className="absolute inset-0 transition-transform duration-500 ease-out"
-          style={{
-            transform: 'translate3d(calc(var(--px, 0) * 14px), calc(var(--py, 0) * 14px), 0)',
-          }}
-        >
+        {/* Floating glassmorphic wellness cards (idle bobbing only, no cursor parallax) */}
+        <div className="absolute inset-0">
           {/* TOP-LEFT: Daily Step Goal Ring & Streak */}
           <div className="login-float-a absolute top-[8%] left-[4%] hidden md:block lg:top-[10%] lg:left-[7%]">
             <div className="flex items-center gap-3.5 rounded-2xl border border-emerald-900/10 bg-white/75 px-4 py-3.5 shadow-[0_14px_36px_rgba(15,23,42,0.08)] backdrop-blur-md dark:border-white/15 dark:bg-white/[0.06] dark:shadow-[0_16px_48px_rgba(0,0,0,0.35)]">
@@ -270,8 +157,8 @@ export default function LoginBackdrop({ children }: { children: ReactNode }) {
                 <svg className="h-14 w-14 -rotate-90" viewBox="0 0 68 68" fill="none">
                   <defs>
                     <linearGradient id="step-ring-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" style={{ stopColor: 'var(--login-ecg-1)' }} />
-                      <stop offset="100%" style={{ stopColor: 'var(--login-ecg-2)' }} />
+                      <stop offset="0%" style={{ stopColor: 'var(--login-step-1)' }} />
+                      <stop offset="100%" style={{ stopColor: 'var(--login-step-2)' }} />
                     </linearGradient>
                   </defs>
                   <circle cx="34" cy="34" r="30" stroke="var(--login-step-track)" strokeWidth="5" />
@@ -446,6 +333,9 @@ export default function LoginBackdrop({ children }: { children: ReactNode }) {
 
         {/* Soft center vignette scrim so the centered login card always reads crisply */}
         <div className="login-vignette absolute inset-0" />
+
+        {/* Walking & running footprint trail following cursor movement */}
+        <FootprintTrail />
       </div>
 
       {/* Main foreground content */}
