@@ -68,6 +68,7 @@ describe('computeNextFootprint gait & geometry', () => {
     expect(leftUp.action).toBe('step');
     if (leftUp.action === 'step') {
       expect(leftUp.step.pace).toBe('walk');
+      expect(leftUp.step.variant).toBe('human');
       expect(leftUp.step.durationMs).toBe(WALK_LIFETIME_MS);
       expect(leftUp.step.angleDeg).toBeCloseTo(0, 5);
       expect(leftUp.step.x).toBeLessThan(200);
@@ -121,6 +122,20 @@ describe('computeNextFootprint gait & geometry', () => {
     if (runStep.action === 'step') {
       expect(runStep.step.pace).toBe('run');
       expect(runStep.step.durationMs).toBe(RUN_LIFETIME_MS);
+    }
+  });
+
+  it('propagates the requested footprint variant onto spawned steps', () => {
+    const catStep = computeNextFootprint(
+      { x: 100, y: 100, time: 0 },
+      { x: 160, y: 100, time: 200 },
+      'left',
+      7,
+      'cat',
+    );
+    expect(catStep.action).toBe('step');
+    if (catStep.action === 'step') {
+      expect(catStep.step.variant).toBe('cat');
     }
   });
 
@@ -203,6 +218,61 @@ describe('FootprintTrail component', () => {
       vi.advanceTimersByTime(WALK_LIFETIME_MS + 200);
     });
     expect(container.querySelectorAll('.login-footprint').length).toBe(0);
+  });
+
+  it('switches spawned footprints between human and cat paw silhouettes when variant changes', () => {
+    mockMatchMedia({ reducedMotion: false, finePointer: true });
+    let now = 2000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+
+    act(() => {
+      root.render(createElement(FootprintTrail, { variant: 'human' }));
+    });
+
+    // Seed initial pointer position + 1 human step
+    act(() => {
+      dispatchMove(100, 300);
+      now += 150;
+      dispatchMove(160, 300);
+    });
+
+    let prints = Array.from(container.querySelectorAll('.login-footprint'));
+    expect(prints.length).toBe(1);
+    expect(prints[0].getAttribute('data-variant')).toBe('human');
+    expect(prints[0].querySelectorAll('ellipse').length).toBe(6); // 5 toes + heel
+
+    // Switch to cat paw prints and take 2 steps (right, then left)
+    act(() => {
+      root.render(createElement(FootprintTrail, { variant: 'cat' }));
+    });
+    act(() => {
+      now += 150;
+      dispatchMove(220, 300);
+      now += 150;
+      dispatchMove(280, 300);
+    });
+
+    prints = Array.from(container.querySelectorAll('.login-footprint'));
+    expect(prints.map((el) => el.getAttribute('data-variant'))).toEqual(['human', 'cat', 'cat']);
+    // Cat paw has 4 toe beans (ellipses) + 1 main pad (path), mirrored for right paw
+    expect(prints[1].querySelectorAll('ellipse').length).toBe(4);
+    expect(prints[1].querySelectorAll('path').length).toBe(1);
+    expect(prints[1].getAttribute('data-side')).toBe('right');
+    expect(prints[1].querySelector('g')?.getAttribute('transform')).toContain('scale(-1 1)');
+    expect(prints[2].getAttribute('data-side')).toBe('left');
+    expect(prints[2].querySelector('g')?.getAttribute('transform')).toBeNull();
+
+    // Switch back to human footprints and take 1 step
+    act(() => {
+      root.render(createElement(FootprintTrail, { variant: 'human' }));
+    });
+    act(() => {
+      now += 150;
+      dispatchMove(340, 300);
+    });
+
+    prints = Array.from(container.querySelectorAll('.login-footprint'));
+    expect(prints.map((el) => el.getAttribute('data-variant'))).toEqual(['human', 'cat', 'cat', 'human']);
   });
 
   it('does not spawn footprints when prefers-reduced-motion is enabled', () => {

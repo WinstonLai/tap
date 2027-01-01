@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
-import FootprintTrail from './FootprintTrail';
+import FootprintTrail, { CatPawSilhouette, type FootprintVariant } from './FootprintTrail';
 
 interface SparkSpec {
   left: string;
@@ -35,7 +35,13 @@ const EQ_BARS = [
   { height: '82%', delay: '0.26s', tone: 'from-lime-500 to-emerald-500 dark:from-lime-400 dark:to-emerald-300' },
 ];
 
-export default function LoginBackdrop({ children }: { children: ReactNode }) {
+export default function LoginBackdrop({
+  children,
+  footprintVariant = 'human',
+}: {
+  children: ReactNode;
+  footprintVariant?: FootprintVariant;
+}) {
   return (
     <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-[#f4fbf8] px-4 py-10 text-slate-900 transition-colors duration-300 dark:bg-[#041114] dark:text-white">
       {/* Decorative animated wellness & Gen-Z aura backdrop */}
@@ -172,10 +178,28 @@ export default function LoginBackdrop({ children }: { children: ReactNode }) {
                     className="login-ring-breathe"
                   />
                 </svg>
-                {/* Crisp footsteps icon */}
-                <svg className="absolute h-5 w-5 text-emerald-700 dark:text-lime-300" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M8.5 3.5c1.7 0 2.8 1.6 2.5 3.8-.3 2.1-1.3 4.2-2.7 4.2-1.5 0-2.3-1.7-2.1-4.1.2-2.2 1-3.9 2.3-3.9zm-.4 9.5c1.2 0 2.1.9 2 2.1-.1 1.3-1 2.4-2.1 2.4-1.1 0-1.9-.9-1.8-2.2.1-1.3.8-2.3 1.9-2.3zm7.4-5.5c1.7 0 2.8 1.6 2.5 3.8-.3 2.1-1.3 4.2-2.7 4.2-1.5 0-2.3-1.7-2.1-4.1.2-2.2 1-3.9 2.3-3.9zm-.4 9.5c1.2 0 2.1.9 2 2.1-.1 1.3-1 2.4-2.1 2.4-1.1 0-1.9-.9-1.8-2.2.1-1.3.8-2.3 1.9-2.3z" />
-                </svg>
+                {/* Crisp footsteps / cat paw icon */}
+                {footprintVariant === 'cat' ? (
+                  <svg
+                    className="absolute h-5 w-5 text-emerald-700 dark:text-lime-300"
+                    viewBox="0 0 26 26"
+                    fill="currentColor"
+                    data-testid="step-ring-icon"
+                    data-variant="cat"
+                  >
+                    <CatPawSilhouette />
+                  </svg>
+                ) : (
+                  <svg
+                    className="absolute h-5 w-5 text-emerald-700 dark:text-lime-300"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    data-testid="step-ring-icon"
+                    data-variant="human"
+                  >
+                    <path d="M8.5 3.5c1.7 0 2.8 1.6 2.5 3.8-.3 2.1-1.3 4.2-2.7 4.2-1.5 0-2.3-1.7-2.1-4.1.2-2.2 1-3.9 2.3-3.9zm-.4 9.5c1.2 0 2.1.9 2 2.1-.1 1.3-1 2.4-2.1 2.4-1.1 0-1.9-.9-1.8-2.2.1-1.3.8-2.3 1.9-2.3zm7.4-5.5c1.7 0 2.8 1.6 2.5 3.8-.3 2.1-1.3 4.2-2.7 4.2-1.5 0-2.3-1.7-2.1-4.1.2-2.2 1-3.9 2.3-3.9zm-.4 9.5c1.2 0 2.1.9 2 2.1-.1 1.3-1 2.4-2.1 2.4-1.1 0-1.9-.9-1.8-2.2.1-1.3.8-2.3 1.9-2.3z" />
+                  </svg>
+                )}
               </div>
 
               <div>
@@ -335,7 +359,7 @@ export default function LoginBackdrop({ children }: { children: ReactNode }) {
         <div className="login-vignette absolute inset-0" />
 
         {/* Walking & running footprint trail following cursor movement */}
-        <FootprintTrail />
+        <FootprintTrail variant={footprintVariant} />
       </div>
 
       {/* Main foreground content */}
