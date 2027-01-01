@@ -26,25 +26,47 @@ describe('LoginBackdrop animated wellness background', () => {
     expect(html).toContain('+50 pts');
   });
 
-  it('supports adaptive light and dark themes across backdrop canvas, cards, and SVG tokens', () => {
+  it('supports adaptive light and dark themes across backdrop canvas, cards, and footprint tokens', () => {
     const html = renderToStaticMarkup(createElement(LoginBackdrop, null, createElement('span', null, 'Portal')));
     expect(html).toContain('bg-[#f4fbf8]');
     expect(html).toContain('dark:bg-[#041114]');
     expect(html).toContain('login-bg-wash');
     expect(html).toContain('login-vignette');
-    expect(html).toContain('var(--login-ecg-1)');
+    expect(html).toContain('var(--login-step-1)');
 
     const css = readFileSync(resolve('src/index.css'), 'utf8');
     expect(css).toContain('--login-bg-wash');
-    expect(css).toContain('--login-ecg-1');
+    expect(css).toContain('--login-step-1');
+    expect(css).toContain('--login-footprint-walk');
+    expect(css).toContain('--login-footprint-run');
+    expect(css).toContain('--login-footprint-glow');
+    expect(css).toContain('@keyframes login-footprint-step');
     expect(css).toContain('.dark .login-dot-grid');
+  });
+
+  it('removes the heartbeat wave and cursor-following card parallax while keeping idle card bobbing', () => {
+    const html = renderToStaticMarkup(createElement(LoginBackdrop, null, createElement('span', null, 'Portal')));
+    expect(html).not.toContain('login-ecg-flow');
+    expect(html).not.toContain('pulse-grad-main');
+    expect(html).not.toContain('pulse-grad-echo');
+    expect(html).not.toContain('--px');
+    expect(html).not.toContain('--py');
+    expect(html).toContain('login-float-a');
+    expect(html).toContain('login-float-b');
+    expect(html).toContain('login-float-c');
+    expect(html).toContain('login-float-chip');
+
+    const css = readFileSync(resolve('src/index.css'), 'utf8');
+    expect(css).not.toContain('login-ecg-flow');
+    expect(css).not.toContain('landing-ecg-flow');
   });
 
   it('disables landing animations cleanly under prefers-reduced-motion: reduce', () => {
     const css = readFileSync(resolve('src/index.css'), 'utf8');
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
-    expect(css).toContain('.login-aurora-a');
-    expect(css).toContain('.login-ecg-flow');
-    expect(css).toContain('.login-ring-breathe');
+    const reducedMotionBlock = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
+    expect(reducedMotionBlock).toContain('.login-aurora-a');
+    expect(reducedMotionBlock).toContain('.login-footprint');
+    expect(reducedMotionBlock).toContain('.login-ring-breathe');
   });
 });
